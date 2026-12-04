@@ -1,12 +1,12 @@
 import { db } from "@/db";
-import type { AnnualRankTrendData } from "@/repositories/annualLeaderboardsRepository";
+import { calculateAnnualLeaderboard, type AnnualRankTrendData } from "@/repositories/annualLeaderboardsRepository";
 import {
   calculatePersonOverallMetrics,
   leaderboardDisplayTitle,
   type PersonOverallMetric
 } from "@/repositories/leaderboardsRepository";
 import type { Leaderboard, LeaderboardEntry, Person, PersonTag, Tag } from "@/types/models";
-import { annualRankDisplay } from "@/utils/annualLeaderboards";
+import { annualRankDisplay, normalizeAnnualRepresentativeIds } from "@/utils/annualLeaderboards";
 import type { WorkBook } from "xlsx";
 
 type CellValue = string | number | null;
@@ -134,13 +134,14 @@ export async function exportLeaderboardTopTenAverageWorkbook(): Promise<WorkBook
 
 export async function exportLegacyWorkbook(): Promise<WorkBook> {
   const { utils } = await import("xlsx");
-  const [leaderboards, entries, tags, people, personTags] = await Promise.all([
-    db.leaderboards.toArray(),
-    db.leaderboard_entries.toArray(),
-    db.tags.toArray(),
-    db.people.toArray(),
-    db.person_tags.toArray()
-  ]);
+  const [leaderboards, entries, tags, people, personTags, annualSettings] = await db.transaction(
+    "r", [db.leaderboards, db.leaderboard_entries, db.tags, db.people, db.person_tags, db.annual_leaderboard_settings],
+    () => Promise.all([
+      db.leaderboards.toArray(), db.leaderboard_entries.toArray(), db.tags.toArray(),
+      db.people.toArray(), db.person_tags.toArray(), db.annual_leaderboard_settings.toArray()
+    ])
+  );
+  const peopleById = new Map(people.map((person) => [person.id, person]));
   const sortedLeaderboards = sortLeaderboardsForExport(leaderboards);
   const entriesByLeaderboardId = new Map<string, LeaderboardEntry[]>();
 
@@ -170,7 +171,7 @@ export async function exportLegacyWorkbook(): Promise<WorkBook> {
     rows[0][column] = leaderboardDigitalDate(leaderboard);
 
     for (const [entryIndex, entry] of boardEntries.entries()) {
-      rows[entryIndex + 1][column] = entry.personNameSnapshot;
+      rows[entryIndex + 1][column] = peopleById.get(entry.personId)?.name ?? entry.personNameSnapshot;
       rows[entryIndex + 1][column + 1] = entry.scoreSnapshot ?? 0;
     }
 
@@ -198,6 +199,20 @@ export async function exportLegacyWorkbook(): Promise<WorkBook> {
     }
   });
   utils.book_append_sheet(workbook, tagSheet, "标签");
+  const annualRows: CellValue[][] = [["年份", "代表人物1", "代表人物2", "代表人物3"]];
+  for (const setting of annualSettings.sort((left, right) => left.year - right.year)) {
+    const names = new Map(calculateAnnualLeaderboard(setting.year, people, leaderboards, entries)
+      .map((row) => [row.personId, row.personName]));
+    const ids = normalizeAnnualRepresentativeIds(setting.representativePersonIds, new Set(names.keys()));
+    const personNames = ids.map((id) => names.get(id)!);
+    if (personNames.some((name) => people.filter((person) => person.name === name).length > 1)) {
+      throw new Error(`${setting.year} 年的年度人物存在同名人员，请将姓名区分后再导出旧 FMS 备份。`);
+    }
+    annualRows.push([setting.year, ...personNames]);
+  }
+  const annualSheet = utils.aoa_to_sheet(annualRows);
+  annualSheet["!cols"] = [{ wch: 10 }, { wch: 20 }, { wch: 20 }, { wch: 20 }];
+  utils.book_append_sheet(workbook, annualSheet, "年度人物");
   workbook.__fms2LegacyTagColors = tagSheetData.colors;
   return workbook;
 }
@@ -242,9 +257,14 @@ export function leaderboardDigitalDate(leaderboard: Leaderboard): number {
     return leaderboard.legacyDigitalDate;
   }
 
-  const source = leaderboard.boardDate ?? leaderboard.createdAt.slice(0, 10);
-  const text = source.slice(0, 10).replaceAll("-", "");
-  return /^\d{8}$/.test(text) ? Number(text) : 0;
+  if (leaderboard.boardDate) {
+    const text = leaderboard.boardDate.slice(0, 10).replaceAll("-", "");
+    return /^\d{8}$/.test(text) ? Number(text) : 0;
+  }
+  const date = new Date(leaderboard.createdAt);
+  return Number.isFinite(date.getTime())
+    ? date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate()
+    : 0;
 }
 
 function buildOverallRows(

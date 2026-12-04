@@ -14,9 +14,11 @@ let workspaceTabFallbackPath;
 let parseAnnualLeaderboardYear;
 let normalizeAnnualRepresentativeIds;
 let validateAnnualRepresentativeIds;
-let resolveAnnualRepresentativesBackup;
+let previewLegacyFmsWorkbook;
+let importLegacyFmsWorkbook;
 let exportAnnualRankTrendsWorkbook;
 let annualRankDisplay;
+let leaderboardDigitalDate;
 
 before(async () => {
   const setupTimeout = setTimeout(() => {
@@ -41,10 +43,10 @@ before(async () => {
     ));
     ({ parseAnnualLeaderboardYear, normalizeAnnualRepresentativeIds, validateAnnualRepresentativeIds, annualRankDisplay } =
       await vite.ssrLoadModule("/src/utils/annualLeaderboards.ts"));
-    ({ resolveAnnualRepresentativesBackup } = await vite.ssrLoadModule(
-      "/src/repositories/annualRepresentativesBackupRepository.ts"
+    ({ previewLegacyFmsWorkbook, importLegacyFmsWorkbook } = await vite.ssrLoadModule(
+      "/src/repositories/legacyFmsImportRepository.ts"
     ));
-    ({ exportAnnualRankTrendsWorkbook } = await vite.ssrLoadModule(
+    ({ exportAnnualRankTrendsWorkbook, leaderboardDigitalDate } = await vite.ssrLoadModule(
       "/src/repositories/excelExportRepository.ts"
     ));
   } finally {
@@ -219,62 +221,71 @@ test("annual trends handle empty data, invalid dates and missing settings withou
   assert.deepEqual({ people, boards, entries }, original);
 });
 
-function annualBackup(years) {
-  return JSON.stringify({ format: "fms2-annual-representatives", version: 1, years });
+async function legacyWorkbookFile(annualRows, withTags = true) {
+  const { utils, write } = await import("xlsx");
+  const workbook = utils.book_new();
+  utils.book_append_sheet(workbook, utils.aoa_to_sheet([
+    [20240101, null, null, 20250101],
+    ["Alpha", 20, null, "Alpha", 30],
+    ["Beta", 10, null, "Beta", 25],
+    ["First", null, null, "Second"]
+  ]), "Sheet1");
+  if (withTags) {
+    utils.book_append_sheet(workbook, utils.aoa_to_sheet([["#123456", "Tag", "Alpha"]]), "标签");
+  }
+  if (annualRows) {
+    utils.book_append_sheet(workbook, utils.aoa_to_sheet(annualRows), "年度人物");
+  }
+  return { arrayBuffer: async () => write(workbook, { bookType: "xlsx", type: "array" }) };
 }
 
-test("annual representative backup restores each year's saved order and explicit empty selections", () => {
-  const people = [person("a", "Alpha"), person("b", "Beta")];
-  const boards = [board("w1", "2024-01-01"), board("w2", "2025-01-01")];
-  const entries = [entry("w1", "a", 20, 1), entry("w1", "b", 10, 2)];
-  const years = [
-    { year: 2025, representatives: [] },
-    { year: 2024, representatives: [
-      { personId: "b", personName: "Beta" }, { personId: "a", personName: "Old name" }
-    ] }
-  ];
-  const result = resolveAnnualRepresentativesBackup(annualBackup(years), people, boards, entries);
-  assert.deepEqual(result, [
-    { year: 2024, representatives: [
-      { personId: "b", personName: "Beta" }, { personId: "a", personName: "Alpha" }
-    ] }, { year: 2025, representatives: [] }
-  ]);
+const annualHeaders = ["年份", "代表人物1", "代表人物2", "代表人物3"];
+
+test("legacy xlsx preview reads annual selections in the same file, including empty selections", async () => {
+  const file = await legacyWorkbookFile([annualHeaders, [2024, "Beta", "Alpha"], [2025]]);
+  const preview = await previewLegacyFmsWorkbook(file);
+  assert.deepEqual(preview.errors, []);
+  assert.equal(preview.annualYearCount, 2);
+  assert.equal(preview.annualRepresentativeCount, 2);
+  assert.equal(preview.leaderboardCount, 2);
+  assert.equal(preview.tagCount, 1);
 });
 
-test("annual backup can match regenerated IDs by unique annual names, but rejects missing or ambiguous people", () => {
-  const people = [person("new", "Alpha")];
-  const boards = [board("w1", "2024-01-01")];
-  const entries = [entry("w1", "new", 20, 1)];
-  const text = annualBackup([{ year: 2024, representatives: [{ personId: "old", personName: "Alpha" }] }]);
-  assert.equal(resolveAnnualRepresentativesBackup(text, people, boards, entries)[0].representatives[0].personId, "new");
-  assert.throws(() => resolveAnnualRepresentativesBackup(text, people, boards, []), /无法匹配/);
-  assert.throws(() => resolveAnnualRepresentativesBackup(text, [...people, person("other", "Alpha")], boards,
-    [...entries, entry("w1", "other", 10, 2)]), /姓名唯一/);
+test("legacy xlsx files without annual metadata remain importable and an annual second sheet is not read as tags", async () => {
+  const old = await previewLegacyFmsWorkbook(await legacyWorkbookFile(null));
+  assert.deepEqual(old.errors, []);
+  assert.equal(old.annualYearCount, 0);
+  assert.equal(old.tagCount, 1);
+  const annualOnly = await previewLegacyFmsWorkbook(await legacyWorkbookFile([annualHeaders, [2024, "Beta"]], false));
+  assert.deepEqual(annualOnly.errors, []);
+  assert.equal(annualOnly.tagCount, 0);
+  assert.equal(annualOnly.peopleCount, 2);
+  assert.equal(annualOnly.annualRepresentativeCount, 1);
 });
 
-test("existing full JSON backups restore annual choices and normalize legacy oversized settings", () => {
-  const people = ["a", "b", "c", "d"].map((id) => person(id));
-  const boards = [board("w1", "2024-01-01")];
-  const entries = people.map((person, i) => entry("w1", person.id, 10, i + 1));
-  const text = JSON.stringify({ people, annual_leaderboard_settings: [
-    { year: 2024, representativePersonIds: ["c", "b", "c", "a", "d"] }
-  ] });
-  assert.deepEqual(resolveAnnualRepresentativesBackup(text, people, boards, entries)[0]
-    .representatives.map((person) => person.personId), ["c", "b", "a"]);
-});
-
-test("annual backup validates format, years, names and selection limits before restoring", () => {
-  const people = ["a", "b", "c", "d"].map((id) => person(id));
-  const boards = [board("w1", "2024-01-01")];
-  const entries = people.map((person, i) => entry("w1", person.id, 10, i + 1));
-  for (const text of ["invalid", "null", "[]", "{}", annualBackup([]),
-    annualBackup([{ year: 0, representatives: [] }]),
-    annualBackup([{ year: 2024, representatives: [] }, { year: 2024, representatives: [] }]),
-    annualBackup([{ year: 2024, representatives: [{ personId: "a" }] }]),
-    annualBackup([{ year: 2024, representatives: people.map((person) => ({ personId: person.id, personName: person.name })) }]),
-    JSON.stringify({ format: "fms2-annual-representatives", version: 99, years: [] })]) {
-    assert.throws(() => resolveAnnualRepresentativesBackup(text, people, boards, entries));
+test("legacy xlsx rejects malformed annual metadata before overwriting any database records", async () => {
+  for (const [rows, pattern] of [
+    [[["Wrong header"]], /表头/],
+    [[annualHeaders, [0, "Alpha"]], /年份无效/],
+    [[annualHeaders, [2024, "Alpha"], [2024, "Beta"]], /年份无效或重复/],
+    [[annualHeaders, [2024, "Alpha", "Alpha"]], /姓名不能重复/],
+    [[annualHeaders, [2024, "Alpha", "Beta", "Gamma", "Delta"]], /最多选择 3 人/],
+    [[annualHeaders, [2024, "Missing"]], /未在当年有效上榜/],
+    [[annualHeaders, [2026, "Alpha"]], /未在当年有效上榜/]
+  ]) {
+    const file = await legacyWorkbookFile(rows);
+    const preview = await previewLegacyFmsWorkbook(file);
+    assert.match(preview.errors.join("\n"), pattern);
+    await assert.rejects(() => importLegacyFmsWorkbook(file), pattern);
   }
+});
+
+test("legacy export creation-date fallback uses the same local calendar as annual rankings", () => {
+  const createdAt = "2025-12-31T23:30:00Z";
+  const date = new Date(createdAt);
+  const expected = date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
+  assert.equal(leaderboardDigitalDate({ boardDate: null, legacyDigitalDate: null, createdAt }), expected);
+  assert.equal(leaderboardDigitalDate({ boardDate: "2025-12-31", legacyDigitalDate: null, createdAt }), 20251231);
 });
 
 test("provisional annual ranks have an asterisk only in the current year and settle at the year boundary", () => {

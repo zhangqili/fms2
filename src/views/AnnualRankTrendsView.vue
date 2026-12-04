@@ -92,7 +92,7 @@ onUnmounted(() => {
   <section class="page annual-trends-page">
     <PageHeader title="年榜走势" description="按总榜排名查看每个人历年的年榜名次。">
       <div class="header-actions">
-        <RouterLink class="button" to="/settings#annual-representatives-backup">备份年度人物</RouterLink>
+        <RouterLink class="button" to="/settings#legacy-fms-backup">旧 FMS 备份</RouterLink>
         <RouterLink class="button" to="/annual-leaderboards">查看年榜</RouterLink>
         <button class="button" type="button" :disabled="loading" @click="loadData">刷新</button>
         <button class="button primary" type="button" :disabled="loading || exporting || !visibleData.years.length || !visibleData.rows.length" @click="exportTrends">

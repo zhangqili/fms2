@@ -1,5 +1,6 @@
 import { db } from "@/db";
 import type {
+  AnnualLeaderboardSettings,
   Leaderboard,
   LeaderboardEntry,
   Movement,
@@ -7,6 +8,7 @@ import type {
   PersonTag,
   Tag
 } from "@/types/models";
+import { MAX_ANNUAL_REPRESENTATIVES } from "@/utils/annualLeaderboards";
 import { digitalDateToIsoDate, nowIso } from "@/utils/dates";
 import { makeId } from "@/utils/ids";
 import type { WorkBook, WorkSheet } from "xlsx";
@@ -39,6 +41,7 @@ interface ParsedLegacyWorkbook {
   people: string[];
   leaderboards: ParsedLegacyLeaderboard[];
   tags: ParsedLegacyTag[];
+  annualRepresentatives: Array<{ year: number; personNames: string[] }>;
   errors: string[];
 }
 
@@ -49,6 +52,8 @@ export interface LegacyFmsPreview {
   zeroScoreEntryCount: number;
   tagCount: number;
   personTagCount: number;
+  annualYearCount: number;
+  annualRepresentativeCount: number;
   errors: string[];
   dates: Array<{
     digitalDate: number;
@@ -66,6 +71,8 @@ export interface LegacyFmsImportResult {
   outEntryCount: number;
   tagCount: number;
   personTagCount: number;
+  annualYearCount: number;
+  annualRepresentativeCount: number;
 }
 
 export async function previewLegacyFmsWorkbook(file: File): Promise<LegacyFmsPreview> {
@@ -81,6 +88,8 @@ export async function previewLegacyFmsWorkbook(file: File): Promise<LegacyFmsPre
     ),
     tagCount: parsed.tags.length,
     personTagCount: parsed.tags.reduce((sum, tag) => sum + tag.personNames.length, 0),
+    annualYearCount: parsed.annualRepresentatives.length,
+    annualRepresentativeCount: parsed.annualRepresentatives.reduce((sum, item) => sum + item.personNames.length, 0),
     errors: parsed.errors,
     dates: parsed.leaderboards.map((item) => ({
       digitalDate: item.digitalDate,
@@ -229,6 +238,12 @@ export async function importLegacyFmsWorkbook(file: File): Promise<LegacyFmsImpo
     }
   }
 
+  const annualSettings: AnnualLeaderboardSettings[] = parsed.annualRepresentatives.map((item) => ({
+    year: item.year,
+    representativePersonIds: item.personNames.map((name) => personByName.get(name)!.id),
+    updatedAt: timestamp
+  }));
+
   await db.transaction(
     "rw",
     [
@@ -263,6 +278,9 @@ export async function importLegacyFmsWorkbook(file: File): Promise<LegacyFmsImpo
       if (entries.length > 0) {
         await db.leaderboard_entries.bulkAdd(entries);
       }
+      if (annualSettings.length > 0) {
+        await db.annual_leaderboard_settings.bulkAdd(annualSettings);
+      }
     }
   );
 
@@ -272,7 +290,9 @@ export async function importLegacyFmsWorkbook(file: File): Promise<LegacyFmsImpo
     entryCount: entries.filter((entry) => entry.includedInRanking).length,
     outEntryCount: entries.filter((entry) => entry.movement === "out").length,
     tagCount: tags.length,
-    personTagCount: personTags.length
+    personTagCount: personTags.length,
+    annualYearCount: annualSettings.length,
+    annualRepresentativeCount: annualSettings.reduce((sum, item) => sum + item.representativePersonIds.length, 0)
   };
 }
 
@@ -282,6 +302,9 @@ async function parseLegacyFmsWorkbook(file: File): Promise<ParsedLegacyWorkbook>
   const workbook = read(buffer, { cellStyles: true });
   const sheetName = workbook.SheetNames[0];
   const sheet = workbook.Sheets[sheetName];
+  if (!sheet) {
+    throw new Error("xlsx 文件中没有榜单工作表。");
+  }
   const range = utils.decode_range(sheet["!ref"] ?? "A1:A1");
   const people = new Set<string>();
   const leaderboards: ParsedLegacyLeaderboard[] = [];
@@ -353,13 +376,63 @@ async function parseLegacyFmsWorkbook(file: File): Promise<ParsedLegacyWorkbook>
 
   leaderboards.sort((left, right) => left.digitalDate - right.digitalDate);
   const tags = parseLegacyTagSheet(workbook, utils, people);
+  const annualRepresentatives = parseLegacyAnnualRepresentatives(workbook, utils, leaderboards, errors);
 
   return {
     people: [...people].sort((left, right) => left.localeCompare(right, "zh-CN")),
     leaderboards,
     tags,
+    annualRepresentatives,
     errors
   };
+}
+
+function parseLegacyAnnualRepresentatives(
+  workbook: WorkBook,
+  utils: XlsxUtils,
+  leaderboards: ParsedLegacyLeaderboard[],
+  errors: string[]
+): ParsedLegacyWorkbook["annualRepresentatives"] {
+  const sheet = workbook.Sheets["年度人物"];
+  if (!sheet?.["!ref"]) {
+    return [];
+  }
+  const headers = ["年份", "代表人物1", "代表人物2", "代表人物3"];
+  if (headers.some((header, column) => cellText(sheet, utils, 0, column) !== header)) {
+    errors.push("年度人物工作表的表头应为：年份、代表人物1、代表人物2、代表人物3。");
+    return [];
+  }
+  const range = utils.decode_range(sheet["!ref"]);
+  const years = new Set<number>();
+  const result: ParsedLegacyWorkbook["annualRepresentatives"] = [];
+  for (let row = 1; row <= range.e.r; row += 1) {
+    const values = Array.from({ length: Math.max(4, range.e.c + 1) }, (_, column) => cellText(sheet, utils, row, column));
+    if (values.every((value) => !value)) {
+      continue;
+    }
+    const year = Number(values[0]);
+    if (!Number.isInteger(year) || year < 1 || year > 9999 || years.has(year)) {
+      errors.push(`年度人物工作表第 ${row + 1} 行的年份无效或重复。`);
+      continue;
+    }
+    years.add(year);
+    const personNames = values.slice(1).filter(Boolean);
+    if (personNames.length > MAX_ANNUAL_REPRESENTATIVES || new Set(personNames).size !== personNames.length) {
+      errors.push(`${year} 年的年度人物最多选择 ${MAX_ANNUAL_REPRESENTATIVES} 人，且姓名不能重复。`);
+      continue;
+    }
+    const eligibleNames = new Set(leaderboards
+      .filter((board) => board.boardDate?.startsWith(`${String(year).padStart(4, "0")}-`) &&
+        Number.isFinite(new Date(board.boardDate).getTime()))
+      .flatMap((board) => board.entries.map((entry) => entry.name)));
+    const missingNames = personNames.filter((name) => !eligibleNames.has(name));
+    if (missingNames.length) {
+      errors.push(`${year} 年的年度人物未在当年有效上榜：${missingNames.join("、")}。`);
+      continue;
+    }
+    result.push({ year, personNames });
+  }
+  return result;
 }
 
 function parseLegacyTagSheet(
@@ -367,8 +440,8 @@ function parseLegacyTagSheet(
   utils: XlsxUtils,
   people: Set<string>
 ): ParsedLegacyTag[] {
-  const sheetName = workbook.SheetNames[1];
-  const sheet = sheetName ? workbook.Sheets[sheetName] : undefined;
+  const sheetName = workbook.Sheets["标签"] ? "标签" : workbook.SheetNames[1];
+  const sheet = sheetName && sheetName !== "年度人物" ? workbook.Sheets[sheetName] : undefined;
   if (!sheet?.["!ref"]) {
     return [];
   }
