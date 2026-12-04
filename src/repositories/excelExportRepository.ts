@@ -6,7 +6,7 @@ import {
   type PersonOverallMetric
 } from "@/repositories/leaderboardsRepository";
 import type { Leaderboard, LeaderboardEntry, Person, PersonTag, Tag } from "@/types/models";
-import { ANNUAL_REPRESENTATIVE_COLORS, annualRankDisplay, normalizeAnnualRepresentativeIds } from "@/utils/annualLeaderboards";
+import { PRIMARY_ANNUAL_REPRESENTATIVE_COLOR, annualRankDisplay, isPrimaryAnnualRepresentative, normalizeAnnualRepresentativeIds } from "@/utils/annualLeaderboards";
 import type { WorkBook } from "xlsx";
 
 type CellValue = string | number | null;
@@ -67,7 +67,7 @@ export async function exportAnnualRankTrendsWorkbook(
   utils.book_append_sheet(workbook, sheet, "年榜走势");
   workbook.__fms2FreezeColumns = 2;
   workbook.__fms2AnnualRepresentativeCells = data.rows.flatMap((person, row) =>
-    person.cells.flatMap((cell, column) => cell.isRepresentative
+    person.cells.flatMap((cell, column) => isPrimaryAnnualRepresentative(cell)
       ? [{ ref: utils.encode_cell({ r: row + 1, c: column + 2 }), order: cell.representativeOrder ?? 1 }]
       : [])
   );
@@ -558,8 +558,8 @@ function freezeWorkbookFirstRowAndColumn(
     : [];
   const representativeStyleIndexes = annualRepresentativeCells.length > 0
     ? applyWorkbookFillStyles(container, decoder, encoder,
-      ANNUAL_REPRESENTATIVE_COLORS.map((color) => color.backgroundColor),
-      ANNUAL_REPRESENTATIVE_COLORS.map((color) => color.color))
+      [PRIMARY_ANNUAL_REPRESENTATIVE_COLOR.backgroundColor],
+      [PRIMARY_ANNUAL_REPRESENTATIVE_COLOR.color])
     : [];
 
   container.FullPaths.forEach((path, index) => {

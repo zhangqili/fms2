@@ -312,14 +312,18 @@ test("annual trend Excel preserves displayed years, ordering, OUT, empty cells a
       ] },
       { personId: "b", personName: "Beta", overallRank: 2, cells: [
         { year: 2025, rank: null, isRepresentative: false }, { year: 2026, rank: "OUT", isRepresentative: false }
+      ] },
+      { personId: "c", personName: "Gamma", overallRank: 3, cells: [
+        { year: 2025, rank: null, isRepresentative: false },
+        { year: 2026, rank: 3, isRepresentative: true, representativeOrder: 3 }
       ] }
     ]
   };
   const workbook = await exportAnnualRankTrendsWorkbook(data, 2026);
   assert.deepEqual(utils.sheet_to_json(workbook.Sheets["年榜走势"], { header: 1, defval: null }), [
-    ["总榜排名", "姓名", 2025, 2026], [1, "Alpha", 2, "1*"], [2, "Beta", null, "OUT*"]
+    ["总榜排名", "姓名", 2025, 2026], [1, "Alpha", 2, "1*"], [2, "Beta", null, "OUT*"], [3, "Gamma", null, "3*"]
   ]);
-  assert.deepEqual(workbook.__fms2AnnualRepresentativeCells, [{ ref: "C2", order: 2 }, { ref: "D2", order: 1 }]);
+  assert.deepEqual(workbook.__fms2AnnualRepresentativeCells, [{ ref: "D2", order: 1 }]);
   assert.equal(workbook.__fms2FreezeColumns, 2);
   assert.match(workbook.Sheets["年榜走势"].D1.c[0].t, /未截止/);
   assert.deepEqual(data.rows[0].cells.map((cell) => cell.rank), [2, 1]);
