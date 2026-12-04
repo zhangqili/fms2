@@ -7,6 +7,7 @@ import { createPinia } from "pinia";
 
 let vite;
 let calculateAnnualLeaderboard;
+let calculateAnnualRankTrends;
 let calculatePersonOverallMetrics;
 let useWorkspaceTabsStore;
 let workspaceTabFallbackPath;
@@ -26,7 +27,7 @@ before(async () => {
       resolve: { alias: { "@": fileURLToPath(new URL("../src", import.meta.url)) } },
       server: { middlewareMode: true, ws: false, watch: null }
     });
-    ({ calculateAnnualLeaderboard } = await vite.ssrLoadModule(
+    ({ calculateAnnualLeaderboard, calculateAnnualRankTrends } = await vite.ssrLoadModule(
       "/src/repositories/annualLeaderboardsRepository.ts"
     ));
     ({ calculatePersonOverallMetrics } = await vite.ssrLoadModule(
@@ -136,6 +137,77 @@ test("empty years and people without effective entries have no annual rows", () 
   assert.deepEqual(calculateAnnualLeaderboard(2024, [person("a")], boards, [
     entry("w1", "a", 0, 1), entry("w1", "a", null, null, false)
   ]), []);
+});
+
+test("annual trends sort by global overall rank and match each independent annual leaderboard", () => {
+  const people = [person("b"), person("a"), person("archived", "Archived", true), person("never")];
+  const boards = [board("new", "2025-01-01"), board("old", "2023-12-31"), board("mid", "2024-06-01")];
+  const entries = [
+    entry("old", "a", 80, 1), entry("old", "b", 20, 2),
+    entry("mid", "a", 10, 3), entry("mid", "b", 30, 2),
+    entry("mid", "archived", 50, 1), entry("new", "a", 10, 2), entry("new", "b", 40, 1)
+  ];
+  const result = calculateAnnualRankTrends(people, boards, entries, []);
+  assert.deepEqual(result.years, [2023, 2024, 2025]);
+  const expectedOrder = calculatePersonOverallMetrics(people, entries)
+    .sort((a, b) => (a.overallRank ?? Infinity) - (b.overallRank ?? Infinity));
+  assert.deepEqual(result.rows.map((row) => row.personId), expectedOrder.map((metric) => metric.personId));
+  for (const year of result.years) {
+    const ranks = new Map(calculateAnnualLeaderboard(year, people, boards, entries)
+      .map((row) => [row.personId, row.annualRank]));
+    for (const row of result.rows) {
+      const cell = row.cells.find((cell) => cell.year === year);
+      assert.equal(typeof cell.rank === "number" ? cell.rank : null, ranks.get(row.personId) ?? null);
+      assert.equal(cell.isRepresentative, false);
+    }
+  }
+  assert.equal(result.rows.at(-1).overallRank, null);
+  assert.ok(result.rows.some((row) => row.personId === "archived"));
+});
+
+test("annual trends leave pre-debut years blank and show OUT in missed years, allowing returns", () => {
+  const people = [person("a"), person("never")];
+  const boards = [2022, 2023, 2024, 2025, 2026].map((year) => board(String(year), `${year}-01-01`));
+  const entries = [
+    entry("2022", "a", 0, 1), entry("2023", "a", 10, 1),
+    entry("2024", "a", 500, 1, false), entry("2024", "a", 100, null),
+    entry("2025", "a", 20, 1), entry("2026", "a", null, null, false)
+  ];
+  const result = calculateAnnualRankTrends(people, boards, entries, []);
+  assert.deepEqual(result.rows[0].cells.map((cell) => cell.rank), [null, 1, "OUT", 1, "OUT"]);
+  assert.deepEqual(result.rows[1].cells.map((cell) => cell.rank), [null, null, null, null, null]);
+});
+
+test("annual trend highlights use the same per-year representative normalization as annual pages", () => {
+  const people = ["a", "b", "c", "d", "absent"].map((id) => person(id));
+  const boards = [board("old", "2024-01-01"), board("new", "2025-01-01")];
+  const entries = ["a", "b", "c", "d"].flatMap((id, index) => [
+    entry("old", id, 40 - index, index + 1), entry("new", id, 40 - index, index + 1)
+  ]);
+  const settings = [
+    { year: 2024, representativePersonIds: ["missing", "absent", "c", "a", "c", "d", "b"] },
+    { year: 2025, representativePersonIds: ["b"] },
+    { year: 2030, representativePersonIds: ["a"] }
+  ];
+  const result = calculateAnnualRankTrends(people, boards, entries, settings);
+  const highlighted = (year) => result.rows
+    .filter((row) => row.cells.find((cell) => cell.year === year).isRepresentative)
+    .map((row) => row.personId).sort();
+  assert.deepEqual(highlighted(2024), ["a", "c", "d"]);
+  assert.deepEqual(highlighted(2025), ["b"]);
+});
+
+test("annual trends handle empty data, invalid dates and missing settings without mutating inputs", () => {
+  assert.deepEqual(calculateAnnualRankTrends([], [], [], []), { years: [], rows: [] });
+  const people = [person("b", "Same"), person("a", "Same")];
+  const boards = [board("invalid", "invalid"), board("fallback", null, "2024-07-01T12:00:00Z")];
+  const entries = [entry("fallback", "deleted", 50, 1)];
+  const original = structuredClone({ people, boards, entries });
+  const result = calculateAnnualRankTrends(people, boards, entries, []);
+  assert.deepEqual(result.years, [2024]);
+  assert.deepEqual(result.rows.map((row) => row.personId), ["a", "b"]);
+  assert.ok(result.rows.every((row) => row.overallRank === null && row.cells[0].rank === null));
+  assert.deepEqual({ people, boards, entries }, original);
 });
 
 test("invalid year inputs are rejected", () => {

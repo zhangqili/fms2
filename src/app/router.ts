@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from "vue-router";
 
 import AnnualLeaderboardsView from "@/views/AnnualLeaderboardsView.vue";
+import AnnualRankTrendsView from "@/views/AnnualRankTrendsView.vue";
 import CompareView from "@/views/CompareView.vue";
 import CreateLeaderboardView from "@/views/CreateLeaderboardView.vue";
 import ExportsView from "@/views/ExportsView.vue";
@@ -19,6 +20,7 @@ const routes: RouteRecordRaw[] = [
   { path: "/tags", name: "tags", component: TagsView },
   { path: "/leaderboards", name: "leaderboards", component: LeaderboardsView },
   { path: "/annual-leaderboards", name: "annual-leaderboards", component: AnnualLeaderboardsView },
+  { path: "/annual-leaderboards/trends", name: "annual-rank-trends", component: AnnualRankTrendsView },
   {
     path: "/annual-leaderboards/:year",
     name: "annual-leaderboard-detail",

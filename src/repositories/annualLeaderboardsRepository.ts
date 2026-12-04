@@ -30,12 +30,90 @@ export interface AnnualLeaderboardData {
   representativePersonIds: string[];
 }
 
+export interface AnnualRankTrendCell {
+  year: number;
+  rank: number | "OUT" | null;
+  isRepresentative: boolean;
+}
+
+export interface AnnualRankTrendRow {
+  personId: string;
+  personName: string;
+  overallRank: number | null;
+  cells: AnnualRankTrendCell[];
+}
+
+export interface AnnualRankTrendData {
+  years: number[];
+  rows: AnnualRankTrendRow[];
+}
+
 export async function listAnnualYears(): Promise<number[]> {
   const leaderboards = await db.leaderboards.toArray();
   const years = leaderboards
     .map(leaderboardYear)
     .filter((year): year is number => year !== null);
   return [...new Set(years)].sort((left, right) => right - left);
+}
+
+export async function getAnnualRankTrends(): Promise<AnnualRankTrendData> {
+  return db.transaction(
+    "r",
+    [db.people, db.leaderboards, db.leaderboard_entries, db.annual_leaderboard_settings],
+    async () => {
+      const [people, leaderboards, entries, settings] = await Promise.all([
+        db.people.toArray(),
+        db.leaderboards.toArray(),
+        db.leaderboard_entries.toArray(),
+        db.annual_leaderboard_settings.toArray()
+      ]);
+      return calculateAnnualRankTrends(people, leaderboards, entries, settings);
+    }
+  );
+}
+
+export function calculateAnnualRankTrends(
+  people: Person[],
+  leaderboards: Leaderboard[],
+  entries: LeaderboardEntry[],
+  settings: AnnualLeaderboardSettings[]
+): AnnualRankTrendData {
+  const years = [...new Set(leaderboards.map(leaderboardYear)
+    .filter((year): year is number => year !== null))]
+    .sort((left, right) => left - right);
+  const settingsByYear = new Map(settings.map((setting) => [setting.year, setting]));
+  const annualData = years.map((year) => {
+    const rows = calculateAnnualLeaderboard(year, people, leaderboards, entries);
+    const ranks = new Map(rows.map((row) => [row.personId, row.annualRank]));
+    const representativeIds = normalizeAnnualRepresentativeIds(
+      settingsByYear.get(year)?.representativePersonIds ?? [], new Set(ranks.keys())
+    );
+    return { year, ranks, representativeIds: new Set(representativeIds) };
+  });
+  const overallRanks = new Map(calculatePersonOverallMetrics(people, entries)
+    .map((metric) => [metric.personId, metric.overallRank]));
+  const rows = people.map((person): AnnualRankTrendRow => {
+    let hasAppeared = false;
+    const cells = annualData.map(({ year, ranks, representativeIds }): AnnualRankTrendCell => {
+      const rank = ranks.get(person.id);
+      hasAppeared ||= rank !== undefined;
+      return {
+        year,
+        rank: rank ?? (hasAppeared ? "OUT" : null),
+        isRepresentative: representativeIds.has(person.id)
+      };
+    });
+    return {
+      personId: person.id,
+      personName: person.name,
+      overallRank: overallRanks.get(person.id) ?? null,
+      cells
+    };
+  }).sort((left, right) =>
+    (left.overallRank ?? Infinity) - (right.overallRank ?? Infinity) ||
+    left.personName.localeCompare(right.personName, "zh-CN") || left.personId.localeCompare(right.personId)
+  );
+  return { years, rows };
 }
 
 export async function getAnnualLeaderboard(year: number): Promise<AnnualLeaderboardData> {

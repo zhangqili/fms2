@@ -211,7 +211,9 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="page annual-page">
-    <PageHeader title="年榜" description="按年查看榜单成绩，记录这一年的代表人物。" />
+    <PageHeader title="年榜" description="按年查看榜单成绩，记录这一年的代表人物。">
+      <RouterLink class="button" to="/annual-leaderboards/trends">年榜走势</RouterLink>
+    </PageHeader>
 
     <div class="annual-layout" :class="{ 'has-years': years.length > 0 }">
       <aside v-if="years.length" class="panel annual-years-panel" aria-labelledby="annual-years-title">
