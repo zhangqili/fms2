@@ -1,5 +1,15 @@
 export const MAX_ANNUAL_REPRESENTATIVES = 3;
 
+export const ANNUAL_REPRESENTATIVE_COLORS = [
+  { backgroundColor: "#c62828", color: "#ffffff" },
+  { backgroundColor: "#f28b82", color: "#5b1111" },
+  { backgroundColor: "#f8bbd0", color: "#61152d" }
+];
+
+export function annualRepresentativeColor(order: number) {
+  return ANNUAL_REPRESENTATIVE_COLORS[order - 1] ?? ANNUAL_REPRESENTATIVE_COLORS[0];
+}
+
 export function annualRankDisplay(
   rank: number | "OUT" | null,
   year: number,

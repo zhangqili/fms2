@@ -6,7 +6,7 @@ import {
   type PersonOverallMetric
 } from "@/repositories/leaderboardsRepository";
 import type { Leaderboard, LeaderboardEntry, Person, PersonTag, Tag } from "@/types/models";
-import { annualRankDisplay, normalizeAnnualRepresentativeIds } from "@/utils/annualLeaderboards";
+import { ANNUAL_REPRESENTATIVE_COLORS, annualRankDisplay, normalizeAnnualRepresentativeIds } from "@/utils/annualLeaderboards";
 import type { WorkBook } from "xlsx";
 
 type CellValue = string | number | null;
@@ -18,7 +18,7 @@ type XlsxModule = typeof import("xlsx") & {
 
 type FmsWorkbook = WorkBook & {
   __fms2LegacyTagColors?: string[];
-  __fms2AnnualRepresentativeCells?: string[];
+  __fms2AnnualRepresentativeCells?: Array<{ ref: string; order: number }>;
   __fms2FreezeColumns?: 1 | 2;
 };
 
@@ -68,7 +68,7 @@ export async function exportAnnualRankTrendsWorkbook(
   workbook.__fms2FreezeColumns = 2;
   workbook.__fms2AnnualRepresentativeCells = data.rows.flatMap((person, row) =>
     person.cells.flatMap((cell, column) => cell.isRepresentative
-      ? [utils.encode_cell({ r: row + 1, c: column + 2 })]
+      ? [{ ref: utils.encode_cell({ r: row + 1, c: column + 2 }), order: cell.representativeOrder ?? 1 }]
       : [])
   );
   return workbook;
@@ -542,7 +542,7 @@ function freezeWorkbookFirstRowAndColumn(
   data: ArrayBuffer,
   xlsxModule: XlsxModule,
   legacyTagColors: string[] = [],
-  annualRepresentativeCells: string[] = [],
+  annualRepresentativeCells: Array<{ ref: string; order: number }> = [],
   freezeColumns: 1 | 2 = 1
 ): Uint8Array {
   const CFB = (xlsxModule.default?.CFB ?? xlsxModule.CFB) as XlsxCfb | undefined;
@@ -557,7 +557,9 @@ function freezeWorkbookFirstRowAndColumn(
     ? applyWorkbookFillStyles(container, decoder, encoder, legacyTagColors)
     : [];
   const representativeStyleIndexes = annualRepresentativeCells.length > 0
-    ? applyWorkbookFillStyles(container, decoder, encoder, ["#c62828"], "#ffffff")
+    ? applyWorkbookFillStyles(container, decoder, encoder,
+      ANNUAL_REPRESENTATIVE_COLORS.map((color) => color.backgroundColor),
+      ANNUAL_REPRESENTATIVE_COLORS.map((color) => color.color))
     : [];
 
   container.FullPaths.forEach((path, index) => {
@@ -578,8 +580,8 @@ function freezeWorkbookFirstRowAndColumn(
       })));
     }
     if (path.endsWith("/sheet1.xml") && representativeStyleIndexes.length > 0) {
-      nextXml = applyCellStylesXml(nextXml, annualRepresentativeCells.map((ref) => ({
-        ref, styleIndex: representativeStyleIndexes[0]
+      nextXml = applyCellStylesXml(nextXml, annualRepresentativeCells.map(({ ref, order }) => ({
+        ref, styleIndex: representativeStyleIndexes[order - 1] ?? representativeStyleIndexes[0]
       })));
     }
     file.content = encoder.encode(nextXml);
@@ -594,7 +596,7 @@ function applyWorkbookFillStyles(
   decoder: TextDecoder,
   encoder: TextEncoder,
   colors: string[],
-  fontColor?: string
+  fontColors?: string[]
 ): number[] {
   const stylesIndex = container.FullPaths.findIndex((path) => path.endsWith("/xl/styles.xml"));
   const stylesFile = stylesIndex >= 0 ? container.FileIndex[stylesIndex] : undefined;
@@ -613,7 +615,7 @@ function applyWorkbookFillStyles(
 
   const normalizedColors = colors.map(normalizeWorkbookColor);
   const fonts = normalizedColors
-    .map((color) => `<font><sz val="12"/><color rgb="FF${fontColor ? normalizeWorkbookColor(fontColor) : color}"/><name val="Calibri"/></font>`)
+    .map((color, index) => `<font><sz val="12"/><color rgb="FF${fontColors?.[index] ? normalizeWorkbookColor(fontColors[index]) : color}"/><name val="Calibri"/></font>`)
     .join("");
   const fills = normalizedColors
     .map((color) =>

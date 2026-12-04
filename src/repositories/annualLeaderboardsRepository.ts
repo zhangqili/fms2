@@ -34,6 +34,7 @@ export interface AnnualRankTrendCell {
   year: number;
   rank: number | "OUT" | null;
   isRepresentative: boolean;
+  representativeOrder?: number | null;
 }
 
 export interface AnnualRankTrendRow {
@@ -88,19 +89,20 @@ export function calculateAnnualRankTrends(
     const representativeIds = normalizeAnnualRepresentativeIds(
       settingsByYear.get(year)?.representativePersonIds ?? [], new Set(ranks.keys())
     );
-    return { year, ranks, representativeIds: new Set(representativeIds) };
+    return { year, ranks, representativeOrders: new Map(representativeIds.map((id, index) => [id, index + 1])) };
   });
   const overallRanks = new Map(calculatePersonOverallMetrics(people, entries)
     .map((metric) => [metric.personId, metric.overallRank]));
   const rows = people.map((person): AnnualRankTrendRow => {
     let hasAppeared = false;
-    const cells = annualData.map(({ year, ranks, representativeIds }): AnnualRankTrendCell => {
+    const cells = annualData.map(({ year, ranks, representativeOrders }): AnnualRankTrendCell => {
       const rank = ranks.get(person.id);
       hasAppeared ||= rank !== undefined;
       return {
         year,
         rank: rank ?? (hasAppeared ? "OUT" : null),
-        isRepresentative: representativeIds.has(person.id)
+        isRepresentative: representativeOrders.has(person.id),
+        representativeOrder: representativeOrders.get(person.id) ?? null
       };
     });
     return {

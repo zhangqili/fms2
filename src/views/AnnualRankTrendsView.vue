@@ -8,7 +8,12 @@ import {
   type AnnualRankTrendData
 } from "@/repositories/annualLeaderboardsRepository";
 import { downloadWorkbook, exportAnnualRankTrendsWorkbook } from "@/repositories/excelExportRepository";
-import { annualLeaderboardPath, annualRankDisplay } from "@/utils/annualLeaderboards";
+import {
+  ANNUAL_REPRESENTATIVE_COLORS,
+  annualLeaderboardPath,
+  annualRankDisplay,
+  annualRepresentativeColor
+} from "@/utils/annualLeaderboards";
 
 const data = ref<AnnualRankTrendData | null>(null);
 const loading = ref(true);
@@ -126,7 +131,12 @@ onUnmounted(() => {
         </div>
         <div class="section-title trends-summary">
           <span class="list-meta">共 {{ data.rows.length }} 人 · {{ data.years.length }} 年，当前显示 {{ startYear }}–{{ endYear }} 年</span>
-          <span class="trends-legend"><span class="representative-swatch" aria-hidden="true"></span>年度人物</span>
+          <div class="trends-legend" aria-label="年度人物顺序颜色">
+            <span v-for="(color, index) in ANNUAL_REPRESENTATIVE_COLORS" :key="index" class="legend-item">
+              <span class="representative-swatch" :style="{ backgroundColor: color.backgroundColor }" aria-hidden="true"></span>
+              年度人物 {{ index + 1 }}
+            </span>
+          </div>
         </div>
         <p id="trends-help" class="list-meta trends-help">
           年份从早到晚排列；空白表示尚未上榜，OUT 表示曾上榜但该年无有效成绩。红色单元格表示该年代表人物，可点击年份查看和设置。
@@ -158,8 +168,9 @@ onUnmounted(() => {
                   v-for="cell in person.cells"
                   :key="cell.year"
                   :class="{ 'representative-cell': cell.isRepresentative, 'out-cell': cell.rank === 'OUT' }"
-                  :aria-label="`${person.personName}，${cell.year} 年，${cell.rank ?? '尚未上榜'}${cell.year === currentYear && cell.rank !== null ? '，名次未定' : ''}${cell.isRepresentative ? '，年度人物' : ''}`"
-                  :title="cell.isRepresentative ? `${cell.year} 年度人物` : undefined"
+                  :style="cell.isRepresentative ? annualRepresentativeColor(cell.representativeOrder ?? 1) : undefined"
+                  :aria-label="`${person.personName}，${cell.year} 年，${cell.rank ?? '尚未上榜'}${cell.year === currentYear && cell.rank !== null ? '，名次未定' : ''}${cell.isRepresentative ? `，年度人物第 ${cell.representativeOrder ?? 1} 位` : ''}`"
+                  :title="cell.isRepresentative ? `${cell.year} 年度人物 第${cell.representativeOrder ?? 1}位` : undefined"
                 >{{ annualRankDisplay(cell.rank, cell.year, currentYear) }}</td>
               </tr>
             </tbody>
@@ -206,17 +217,23 @@ onUnmounted(() => {
 
 .trends-legend {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px 12px;
   color: #657276;
   font-size: 0.875rem;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .representative-swatch {
   width: 14px;
   height: 14px;
   border-radius: 3px;
-  background: #c62828;
 }
 
 .trends-help {
@@ -309,8 +326,6 @@ onUnmounted(() => {
 
 .trends-table td.representative-cell,
 .trends-table tbody tr:hover > .representative-cell {
-  color: #ffffff;
-  background: #c62828;
   font-weight: 750;
 }
 
