@@ -1,8 +1,14 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import PageHeader from "@/components/PageHeader.vue";
-import { createJsonBackup } from "@/repositories/backupRepository";
+import { createJsonBackup, downloadJsonBackup } from "@/repositories/backupRepository";
+import {
+  createAnnualRepresentativesBackup,
+  previewAnnualRepresentativesBackup,
+  restoreAnnualRepresentativesBackup,
+  type AnnualRepresentativesBackupYear
+} from "@/repositories/annualRepresentativesBackupRepository";
 import {
   downloadWorkbook,
   exportLegacyWorkbook,
@@ -18,6 +24,15 @@ import { DEFAULT_THEME_COLOR, useSettingsStore } from "@/stores/settingsStore";
 
 const settingsStore = useSettingsStore();
 const backupText = ref("");
+const backupBusy = ref(false);
+const backupError = ref("");
+const annualBackupAction = ref<"" | "export" | "preview" | "restore">("");
+const annualBackupText = ref("");
+const annualBackupPreview = ref<AnnualRepresentativesBackupYear[] | null>(null);
+const annualBackupError = ref("");
+const annualBackupMessage = ref("");
+const annualBackupBusy = computed(() => annualBackupAction.value !== "");
+let annualPreviewVersion = 0;
 const themeColor = ref(DEFAULT_THEME_COLOR);
 const legacyFile = ref<File | null>(null);
 const legacyPreview = ref<LegacyFmsPreview | null>(null);
@@ -28,7 +43,84 @@ const legacyExporting = ref(false);
 const legacyExportError = ref("");
 
 async function exportBackup(): Promise<void> {
-  backupText.value = await createJsonBackup();
+  backupBusy.value = true;
+  backupError.value = "";
+  try {
+    backupText.value = await createJsonBackup();
+    downloadJsonBackup(backupText.value, "fms2-backup.json");
+  } catch (error) {
+    backupError.value = error instanceof Error ? error.message : "备份生成失败，请重试。";
+  } finally {
+    backupBusy.value = false;
+  }
+}
+
+async function exportAnnualBackup(): Promise<void> {
+  annualBackupAction.value = "export";
+  annualBackupError.value = "";
+  annualBackupMessage.value = "";
+  try {
+    const text = await createAnnualRepresentativesBackup();
+    downloadJsonBackup(text, "fms2-annual-representatives.json");
+    annualBackupMessage.value = "已生成年度人物备份，请保存下载的 JSON 文件。";
+  } catch (error) {
+    annualBackupError.value = error instanceof Error ? error.message : "年度人物备份失败，请重试。";
+  } finally {
+    annualBackupAction.value = "";
+  }
+}
+
+async function previewAnnualBackup(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  const version = ++annualPreviewVersion;
+  annualBackupPreview.value = null;
+  annualBackupText.value = "";
+  annualBackupError.value = "";
+  annualBackupMessage.value = "";
+  if (!file) {
+    return;
+  }
+  annualBackupAction.value = "preview";
+  try {
+    const text = await file.text();
+    const preview = await previewAnnualRepresentativesBackup(text);
+    if (version === annualPreviewVersion) {
+      annualBackupText.value = text;
+      annualBackupPreview.value = preview;
+    }
+  } catch (error) {
+    if (version === annualPreviewVersion) {
+      annualBackupError.value = error instanceof Error ? error.message : "备份读取失败，请重试。";
+    }
+  } finally {
+    if (version === annualPreviewVersion) {
+      annualBackupAction.value = "";
+    }
+  }
+}
+
+async function restoreAnnualBackup(): Promise<void> {
+  if (!annualBackupPreview.value || annualBackupBusy.value || legacyImporting.value) {
+    return;
+  }
+  if (!window.confirm(`恢复这 ${annualBackupPreview.value.length} 个年份的年度人物，并覆盖这些年份当前的选择。确定继续吗？`)) {
+    return;
+  }
+  annualBackupAction.value = "restore";
+  annualBackupError.value = "";
+  annualBackupMessage.value = "";
+  try {
+    const years = await restoreAnnualRepresentativesBackup(annualBackupText.value);
+    annualBackupPreview.value = null;
+    annualBackupText.value = "";
+    annualBackupMessage.value = `已恢复 ${years.length} 个年份的年度人物及顺序，可返回年榜或年榜走势查看。`;
+  } catch (error) {
+    annualBackupError.value = error instanceof Error ? error.message : "年度人物恢复失败，请重试。";
+  } finally {
+    annualBackupAction.value = "";
+  }
 }
 
 async function saveThemeColor(): Promise<void> {
@@ -98,6 +190,7 @@ onMounted(async () => {
   await settingsStore.loadSettings();
   themeColor.value = settingsStore.settings.themeColor;
 });
+onUnmounted(() => { annualPreviewVersion += 1; });
 </script>
 
 <template>
@@ -125,12 +218,50 @@ onMounted(async () => {
       </div>
     </section>
 
+    <section id="annual-representatives-backup" class="panel annual-backup-panel" aria-labelledby="annual-backup-title">
+      <div class="section-title">
+        <h2 id="annual-backup-title">年度人物备份</h2>
+        <button class="button" type="button" :disabled="annualBackupBusy || legacyImporting" @click="exportAnnualBackup">
+          {{ annualBackupAction === "export" ? "生成中" : "下载年度人物备份" }}
+        </button>
+      </div>
+      <p class="list-meta">在年榜中点击“保存”后，可在这里备份历年的年度人物及展示顺序。恢复前请先准备好对应的人员和榜单。</p>
+      <label class="field-label" for="annual-backup-file">选择年度人物备份或 FMS2 JSON 备份</label>
+      <input
+        id="annual-backup-file"
+        class="field"
+        type="file"
+        accept=".json,application/json"
+        :disabled="annualBackupBusy || legacyImporting"
+        @change="previewAnnualBackup"
+      />
+      <p v-if="annualBackupAction === 'preview'" class="list-meta" role="status">正在读取并匹配年度人物...</p>
+      <div v-if="annualBackupPreview" class="annual-backup-preview">
+        <p class="list-meta">将恢复以下 {{ annualBackupPreview.length }} 个年份的选择，人员按原顺序列出。</p>
+        <ul>
+          <li v-for="item in annualBackupPreview" :key="item.year">
+            <strong>{{ item.year }} 年</strong>
+            <span>{{ item.representatives.map((person) => person.personName).join("、") || "清空年度人物选择" }}</span>
+          </li>
+        </ul>
+        <button class="button danger" type="button" :disabled="annualBackupBusy || legacyImporting" @click="restoreAnnualBackup">
+          {{ annualBackupAction === "restore" ? "恢复中" : "恢复年度人物" }}
+        </button>
+      </div>
+      <p v-if="annualBackupError" class="error-list" role="alert">{{ annualBackupError }}</p>
+      <p v-if="annualBackupMessage" class="success-box" role="status">{{ annualBackupMessage }}</p>
+    </section>
+
     <section class="panel">
       <div class="section-title">
         <h2>JSON 备份</h2>
-        <button class="button" type="button" @click="exportBackup">生成备份</button>
+        <button class="button" type="button" :disabled="backupBusy" @click="exportBackup">
+          {{ backupBusy ? "生成中" : "下载完整备份" }}
+        </button>
       </div>
-      <textarea v-if="backupText" class="backup-area" readonly :value="backupText" />
+      <p class="list-meta">备份包含人员、标签、榜单、年度人物及其顺序、应用设置。</p>
+      <p v-if="backupError" class="error-list" role="alert">{{ backupError }}</p>
+      <textarea v-if="backupText" class="backup-area" aria-label="完整 JSON 备份内容" readonly :value="backupText" />
     </section>
 
     <section class="panel">
@@ -179,7 +310,7 @@ onMounted(async () => {
       <button
         class="button danger"
         type="button"
-        :disabled="!legacyPreview || legacyImporting || legacyPreview.errors.length > 0"
+        :disabled="!legacyPreview || legacyImporting || annualBackupBusy || legacyPreview.errors.length > 0"
         @click="importLegacyFile"
       >
         {{ legacyImporting ? "导入中" : "覆盖导入旧 FMS 数据" }}
@@ -200,3 +331,28 @@ onMounted(async () => {
     </section>
   </section>
 </template>
+
+<style scoped>
+.annual-backup-panel {
+  scroll-margin-top: 120px;
+}
+
+.annual-backup-panel .section-title {
+  flex-wrap: wrap;
+}
+
+.annual-backup-preview ul {
+  display: grid;
+  gap: 8px;
+  max-height: 240px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.annual-backup-preview li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+</style>

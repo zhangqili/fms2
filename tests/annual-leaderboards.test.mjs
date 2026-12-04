@@ -14,6 +14,9 @@ let workspaceTabFallbackPath;
 let parseAnnualLeaderboardYear;
 let normalizeAnnualRepresentativeIds;
 let validateAnnualRepresentativeIds;
+let resolveAnnualRepresentativesBackup;
+let exportAnnualRankTrendsWorkbook;
+let annualRankDisplay;
 
 before(async () => {
   const setupTimeout = setTimeout(() => {
@@ -36,8 +39,14 @@ before(async () => {
     ({ useWorkspaceTabsStore, workspaceTabFallbackPath } = await vite.ssrLoadModule(
       "/src/stores/workspaceTabsStore.ts"
     ));
-    ({ parseAnnualLeaderboardYear, normalizeAnnualRepresentativeIds, validateAnnualRepresentativeIds } =
+    ({ parseAnnualLeaderboardYear, normalizeAnnualRepresentativeIds, validateAnnualRepresentativeIds, annualRankDisplay } =
       await vite.ssrLoadModule("/src/utils/annualLeaderboards.ts"));
+    ({ resolveAnnualRepresentativesBackup } = await vite.ssrLoadModule(
+      "/src/repositories/annualRepresentativesBackupRepository.ts"
+    ));
+    ({ exportAnnualRankTrendsWorkbook } = await vite.ssrLoadModule(
+      "/src/repositories/excelExportRepository.ts"
+    ));
   } finally {
     clearTimeout(setupTimeout);
   }
@@ -208,6 +217,95 @@ test("annual trends handle empty data, invalid dates and missing settings withou
   assert.deepEqual(result.rows.map((row) => row.personId), ["a", "b"]);
   assert.ok(result.rows.every((row) => row.overallRank === null && row.cells[0].rank === null));
   assert.deepEqual({ people, boards, entries }, original);
+});
+
+function annualBackup(years) {
+  return JSON.stringify({ format: "fms2-annual-representatives", version: 1, years });
+}
+
+test("annual representative backup restores each year's saved order and explicit empty selections", () => {
+  const people = [person("a", "Alpha"), person("b", "Beta")];
+  const boards = [board("w1", "2024-01-01"), board("w2", "2025-01-01")];
+  const entries = [entry("w1", "a", 20, 1), entry("w1", "b", 10, 2)];
+  const years = [
+    { year: 2025, representatives: [] },
+    { year: 2024, representatives: [
+      { personId: "b", personName: "Beta" }, { personId: "a", personName: "Old name" }
+    ] }
+  ];
+  const result = resolveAnnualRepresentativesBackup(annualBackup(years), people, boards, entries);
+  assert.deepEqual(result, [
+    { year: 2024, representatives: [
+      { personId: "b", personName: "Beta" }, { personId: "a", personName: "Alpha" }
+    ] }, { year: 2025, representatives: [] }
+  ]);
+});
+
+test("annual backup can match regenerated IDs by unique annual names, but rejects missing or ambiguous people", () => {
+  const people = [person("new", "Alpha")];
+  const boards = [board("w1", "2024-01-01")];
+  const entries = [entry("w1", "new", 20, 1)];
+  const text = annualBackup([{ year: 2024, representatives: [{ personId: "old", personName: "Alpha" }] }]);
+  assert.equal(resolveAnnualRepresentativesBackup(text, people, boards, entries)[0].representatives[0].personId, "new");
+  assert.throws(() => resolveAnnualRepresentativesBackup(text, people, boards, []), /无法匹配/);
+  assert.throws(() => resolveAnnualRepresentativesBackup(text, [...people, person("other", "Alpha")], boards,
+    [...entries, entry("w1", "other", 10, 2)]), /姓名唯一/);
+});
+
+test("existing full JSON backups restore annual choices and normalize legacy oversized settings", () => {
+  const people = ["a", "b", "c", "d"].map((id) => person(id));
+  const boards = [board("w1", "2024-01-01")];
+  const entries = people.map((person, i) => entry("w1", person.id, 10, i + 1));
+  const text = JSON.stringify({ people, annual_leaderboard_settings: [
+    { year: 2024, representativePersonIds: ["c", "b", "c", "a", "d"] }
+  ] });
+  assert.deepEqual(resolveAnnualRepresentativesBackup(text, people, boards, entries)[0]
+    .representatives.map((person) => person.personId), ["c", "b", "a"]);
+});
+
+test("annual backup validates format, years, names and selection limits before restoring", () => {
+  const people = ["a", "b", "c", "d"].map((id) => person(id));
+  const boards = [board("w1", "2024-01-01")];
+  const entries = people.map((person, i) => entry("w1", person.id, 10, i + 1));
+  for (const text of ["invalid", "null", "[]", "{}", annualBackup([]),
+    annualBackup([{ year: 0, representatives: [] }]),
+    annualBackup([{ year: 2024, representatives: [] }, { year: 2024, representatives: [] }]),
+    annualBackup([{ year: 2024, representatives: [{ personId: "a" }] }]),
+    annualBackup([{ year: 2024, representatives: people.map((person) => ({ personId: person.id, personName: person.name })) }]),
+    JSON.stringify({ format: "fms2-annual-representatives", version: 99, years: [] })]) {
+    assert.throws(() => resolveAnnualRepresentativesBackup(text, people, boards, entries));
+  }
+});
+
+test("provisional annual ranks have an asterisk only in the current year and settle at the year boundary", () => {
+  assert.equal(annualRankDisplay(1, 2026, 2026), "1*");
+  assert.equal(annualRankDisplay("OUT", 2026, 2026), "OUT*");
+  assert.equal(annualRankDisplay(null, 2026, 2026), null);
+  assert.equal(annualRankDisplay(1, 2025, 2026), 1);
+  assert.equal(annualRankDisplay(1, 2026, 2027), 1);
+});
+
+test("annual trend Excel preserves displayed years, ordering, OUT, empty cells and provisional ranks", async () => {
+  const { utils } = await import("xlsx");
+  const data = {
+    years: [2025, 2026],
+    rows: [
+      { personId: "a", personName: "Alpha", overallRank: 1, cells: [
+        { year: 2025, rank: 2, isRepresentative: true }, { year: 2026, rank: 1, isRepresentative: true }
+      ] },
+      { personId: "b", personName: "Beta", overallRank: 2, cells: [
+        { year: 2025, rank: null, isRepresentative: false }, { year: 2026, rank: "OUT", isRepresentative: false }
+      ] }
+    ]
+  };
+  const workbook = await exportAnnualRankTrendsWorkbook(data, 2026);
+  assert.deepEqual(utils.sheet_to_json(workbook.Sheets["年榜走势"], { header: 1, defval: null }), [
+    ["总榜排名", "姓名", 2025, 2026], [1, "Alpha", 2, "1*"], [2, "Beta", null, "OUT*"]
+  ]);
+  assert.deepEqual(workbook.__fms2AnnualRepresentativeCells, ["C2", "D2"]);
+  assert.equal(workbook.__fms2FreezeColumns, 2);
+  assert.match(workbook.Sheets["年榜走势"].D1.c[0].t, /未截止/);
+  assert.deepEqual(data.rows[0].cells.map((cell) => cell.rank), [2, 1]);
 });
 
 test("invalid year inputs are rejected", () => {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { RouterLink } from "vue-router";
 
 import PageHeader from "@/components/PageHeader.vue";
@@ -7,21 +7,65 @@ import {
   getAnnualRankTrends,
   type AnnualRankTrendData
 } from "@/repositories/annualLeaderboardsRepository";
-import { annualLeaderboardPath } from "@/utils/annualLeaderboards";
+import { downloadWorkbook, exportAnnualRankTrendsWorkbook } from "@/repositories/excelExportRepository";
+import { annualLeaderboardPath, annualRankDisplay } from "@/utils/annualLeaderboards";
 
 const data = ref<AnnualRankTrendData | null>(null);
 const loading = ref(true);
 const loadError = ref("");
+const exporting = ref(false);
+const exportError = ref("");
+const startYear = ref(0);
+const endYear = ref(0);
+const currentYear = ref(new Date().getFullYear());
+let yearTimer = 0;
+const visibleData = computed<AnnualRankTrendData>(() => ({
+  years: data.value?.years.filter((year) => year >= startYear.value && year <= endYear.value) ?? [],
+  rows: data.value?.rows.map((person) => ({
+    ...person,
+    cells: person.cells.filter((cell) => cell.year >= startYear.value && cell.year <= endYear.value)
+  })) ?? []
+}));
 let loadVersion = 0;
+
+function showRecentYears(): void {
+  const years = data.value?.years ?? [];
+  startYear.value = years[Math.max(0, years.length - 10)] ?? 0;
+  endYear.value = years.at(-1) ?? 0;
+}
+
+function showAllYears(): void {
+  startYear.value = data.value?.years[0] ?? 0;
+  endYear.value = data.value?.years.at(-1) ?? 0;
+}
+
+async function exportTrends(): Promise<void> {
+  exporting.value = true;
+  exportError.value = "";
+  try {
+    const snapshot = visibleData.value;
+    const workbook = await exportAnnualRankTrendsWorkbook(snapshot, currentYear.value);
+    await downloadWorkbook(workbook, `fms2-annual-rank-trends-${snapshot.years[0]}-${snapshot.years.at(-1)}.xlsx`);
+  } catch (error) {
+    exportError.value = error instanceof Error ? error.message : "导出失败，请重试。";
+  } finally {
+    exporting.value = false;
+  }
+}
 
 async function loadData(): Promise<void> {
   const version = ++loadVersion;
   loading.value = true;
   loadError.value = "";
+  exportError.value = "";
+  currentYear.value = new Date().getFullYear();
   try {
     const nextData = await getAnnualRankTrends();
     if (version === loadVersion) {
       data.value = nextData;
+      if (!nextData.years.includes(startYear.value) || !nextData.years.includes(endYear.value)) {
+        showRecentYears();
+      }
     }
   } catch (error) {
     if (version === loadVersion) {
@@ -34,16 +78,26 @@ async function loadData(): Promise<void> {
   }
 }
 
-onMounted(() => { void loadData(); });
-onUnmounted(() => { loadVersion += 1; });
+onMounted(() => {
+  void loadData();
+  yearTimer = window.setInterval(() => { currentYear.value = new Date().getFullYear(); }, 60_000);
+});
+onUnmounted(() => {
+  loadVersion += 1;
+  window.clearInterval(yearTimer);
+});
 </script>
 
 <template>
   <section class="page annual-trends-page">
     <PageHeader title="年榜走势" description="按总榜排名查看每个人历年的年榜名次。">
       <div class="header-actions">
+        <RouterLink class="button" to="/settings#annual-representatives-backup">备份年度人物</RouterLink>
         <RouterLink class="button" to="/annual-leaderboards">查看年榜</RouterLink>
         <button class="button" type="button" :disabled="loading" @click="loadData">刷新</button>
+        <button class="button primary" type="button" :disabled="loading || exporting || !visibleData.years.length || !visibleData.rows.length" @click="exportTrends">
+          {{ exporting ? "导出中" : "导出 Excel" }}
+        </button>
       </div>
     </PageHeader>
 
@@ -56,29 +110,46 @@ onUnmounted(() => { loadVersion += 1; });
       <p v-else-if="!data?.years.length" class="empty">还没有榜单，创建榜单后即可查看年榜走势。</p>
       <p v-else-if="!data.rows.length" class="empty">还没有人员，添加人员并创建榜单后即可查看年榜走势。</p>
       <template v-else>
+        <div class="trends-range" aria-label="显示年份范围">
+          <label>从
+            <select v-model.number="startYear" class="field" aria-label="开始年份">
+              <option v-for="year in data.years" :key="year" :value="year" :disabled="year > endYear">{{ year }} 年</option>
+            </select>
+          </label>
+          <label>到
+            <select v-model.number="endYear" class="field" aria-label="结束年份">
+              <option v-for="year in data.years" :key="year" :value="year" :disabled="year < startYear">{{ year }} 年</option>
+            </select>
+          </label>
+          <button class="button" type="button" @click="showRecentYears">最近 10 年</button>
+          <button class="button" type="button" @click="showAllYears">全部年份</button>
+        </div>
         <div class="section-title trends-summary">
-          <span class="list-meta">共 {{ data.rows.length }} 人 · {{ data.years.length }} 年</span>
+          <span class="list-meta">共 {{ data.rows.length }} 人 · {{ data.years.length }} 年，当前显示 {{ startYear }}–{{ endYear }} 年</span>
           <span class="trends-legend"><span class="representative-swatch" aria-hidden="true"></span>年度人物</span>
         </div>
         <p id="trends-help" class="list-meta trends-help">
           年份从早到晚排列；空白表示尚未上榜，OUT 表示曾上榜但该年无有效成绩。红色单元格表示该年代表人物，可点击年份查看和设置。
+          导出 Excel 使用当前显示的年份范围。
+          * 表示当前年度未截止，名次未定，自然年结束后自动取消。
         </p>
+        <p v-if="exportError" class="trends-error" role="alert">{{ exportError }}</p>
         <div class="trends-scroll" role="region" aria-label="历年年榜名次" tabindex="0" aria-describedby="trends-help">
-          <table class="trends-table" :style="{ minWidth: `${236 + data.years.length * 80}px` }">
+          <table class="trends-table" :style="{ minWidth: `${236 + visibleData.years.length * 80}px` }">
             <thead>
               <tr>
                 <th class="overall-column" scope="col" rowspan="2">总榜排名</th>
                 <th class="name-column" scope="col" rowspan="2">姓名</th>
-                <th scope="colgroup" :colspan="data.years.length">年榜记录</th>
+                <th scope="colgroup" :colspan="visibleData.years.length">年榜记录</th>
               </tr>
               <tr>
-                <th v-for="year in data.years" :key="year" scope="col">
+                <th v-for="year in visibleData.years" :key="year" scope="col">
                   <RouterLink :to="annualLeaderboardPath(year)" :aria-label="`查看 ${year} 年榜`">{{ year }}</RouterLink>
                 </th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="person in data.rows" :key="person.personId">
+              <tr v-for="person in visibleData.rows" :key="person.personId">
                 <td class="overall-column">{{ person.overallRank ?? "—" }}</td>
                 <th class="name-column" scope="row">
                   <RouterLink :to="`/people/${person.personId}`">{{ person.personName }}</RouterLink>
@@ -87,9 +158,9 @@ onUnmounted(() => { loadVersion += 1; });
                   v-for="cell in person.cells"
                   :key="cell.year"
                   :class="{ 'representative-cell': cell.isRepresentative, 'out-cell': cell.rank === 'OUT' }"
-                  :aria-label="`${person.personName}，${cell.year} 年，${cell.rank ?? '尚未上榜'}${cell.isRepresentative ? '，年度人物' : ''}`"
+                  :aria-label="`${person.personName}，${cell.year} 年，${cell.rank ?? '尚未上榜'}${cell.year === currentYear && cell.rank !== null ? '，名次未定' : ''}${cell.isRepresentative ? '，年度人物' : ''}`"
                   :title="cell.isRepresentative ? `${cell.year} 年度人物` : undefined"
-                >{{ cell.rank }}</td>
+                >{{ annualRankDisplay(cell.rank, cell.year, currentYear) }}</td>
               </tr>
             </tbody>
           </table>
@@ -111,6 +182,26 @@ onUnmounted(() => { loadVersion += 1; });
 
 .trends-summary {
   flex-wrap: wrap;
+}
+
+.trends-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.trends-range label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #657276;
+  font-size: 0.875rem;
+}
+
+.trends-range .field {
+  width: 110px;
 }
 
 .trends-legend {

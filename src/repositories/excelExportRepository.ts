@@ -1,10 +1,12 @@
 import { db } from "@/db";
+import type { AnnualRankTrendData } from "@/repositories/annualLeaderboardsRepository";
 import {
   calculatePersonOverallMetrics,
   leaderboardDisplayTitle,
   type PersonOverallMetric
 } from "@/repositories/leaderboardsRepository";
 import type { Leaderboard, LeaderboardEntry, Person, PersonTag, Tag } from "@/types/models";
+import { annualRankDisplay } from "@/utils/annualLeaderboards";
 import type { WorkBook } from "xlsx";
 
 type CellValue = string | number | null;
@@ -16,6 +18,8 @@ type XlsxModule = typeof import("xlsx") & {
 
 type FmsWorkbook = WorkBook & {
   __fms2LegacyTagColors?: string[];
+  __fms2AnnualRepresentativeCells?: string[];
+  __fms2FreezeColumns?: 1 | 2;
 };
 
 interface XlsxCfb {
@@ -36,6 +40,38 @@ interface XlsxCfbFile {
 export interface OverallWorkbookOptions {
   leaderboardIds: string[];
   personIds: string[];
+}
+
+export async function exportAnnualRankTrendsWorkbook(
+  data: AnnualRankTrendData,
+  currentYear = new Date().getFullYear()
+): Promise<WorkBook> {
+  const { utils } = await import("xlsx");
+  const rows: CellValue[][] = [
+    ["总榜排名", "姓名", ...data.years],
+    ...data.rows.map((person) => [
+      person.overallRank, person.personName,
+      ...person.cells.map((cell) => annualRankDisplay(cell.rank, cell.year, currentYear))
+    ])
+  ];
+  const sheet = utils.aoa_to_sheet(rows);
+  sheet["!cols"] = [{ wch: 12 }, { wch: 20 }, ...data.years.map(() => ({ wch: 10 }))];
+  const currentYearColumn = data.years.indexOf(currentYear);
+  if (currentYearColumn >= 0) {
+    sheet[utils.encode_cell({ r: 0, c: currentYearColumn + 2 })].c = [
+      { a: "FMS2", t: "星号表示当前年度未截止，名次未定；自然年结束后自动取消。" }
+    ];
+  }
+  sheet["!autofilter"] = { ref: utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length - 1, c: data.years.length + 1 } }) };
+  const workbook = utils.book_new() as FmsWorkbook;
+  utils.book_append_sheet(workbook, sheet, "年榜走势");
+  workbook.__fms2FreezeColumns = 2;
+  workbook.__fms2AnnualRepresentativeCells = data.rows.flatMap((person, row) =>
+    person.cells.flatMap((cell, column) => cell.isRepresentative
+      ? [utils.encode_cell({ r: row + 1, c: column + 2 })]
+      : [])
+  );
+  return workbook;
 }
 
 export async function exportOverallWorkbook(options: OverallWorkbookOptions): Promise<WorkBook> {
@@ -172,7 +208,9 @@ export async function downloadWorkbook(workbook: WorkBook, filename: string): Pr
   const frozenWorkbookData = freezeWorkbookFirstRowAndColumn(
     workbookData,
     xlsxModule,
-    (workbook as FmsWorkbook).__fms2LegacyTagColors ?? []
+    (workbook as FmsWorkbook).__fms2LegacyTagColors ?? [],
+    (workbook as FmsWorkbook).__fms2AnnualRepresentativeCells ?? [],
+    (workbook as FmsWorkbook).__fms2FreezeColumns ?? 1
   );
   const blob = new Blob([copyToArrayBuffer(frozenWorkbookData)], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -483,7 +521,9 @@ function entryKey(leaderboardId: string, personId: string): string {
 function freezeWorkbookFirstRowAndColumn(
   data: ArrayBuffer,
   xlsxModule: XlsxModule,
-  legacyTagColors: string[] = []
+  legacyTagColors: string[] = [],
+  annualRepresentativeCells: string[] = [],
+  freezeColumns: 1 | 2 = 1
 ): Uint8Array {
   const CFB = (xlsxModule.default?.CFB ?? xlsxModule.CFB) as XlsxCfb | undefined;
   if (!CFB) {
@@ -494,7 +534,10 @@ function freezeWorkbookFirstRowAndColumn(
   const encoder = new TextEncoder();
   const container: XlsxCfbContainer = CFB.read(new Uint8Array(data), { type: "array" });
   const legacyTagStyleIndexes = legacyTagColors.length > 0
-    ? applyLegacyTagFillStyles(container, decoder, encoder, legacyTagColors)
+    ? applyWorkbookFillStyles(container, decoder, encoder, legacyTagColors)
+    : [];
+  const representativeStyleIndexes = annualRepresentativeCells.length > 0
+    ? applyWorkbookFillStyles(container, decoder, encoder, ["#c62828"], "#ffffff")
     : [];
 
   container.FullPaths.forEach((path, index) => {
@@ -508,10 +551,17 @@ function freezeWorkbookFirstRowAndColumn(
     }
 
     const xml = decoder.decode(toUint8Array(file.content));
-    const frozenXml = applyFrozenPaneXml(xml);
-    const nextXml = path.endsWith("/sheet2.xml") && legacyTagStyleIndexes.length > 0
-      ? applyLegacyTagSheetFillXml(frozenXml, legacyTagStyleIndexes)
-      : frozenXml;
+    let nextXml = applyFrozenPaneXml(xml, freezeColumns);
+    if (path.endsWith("/sheet2.xml") && legacyTagStyleIndexes.length > 0) {
+      nextXml = applyCellStylesXml(nextXml, legacyTagStyleIndexes.map((styleIndex, index) => ({
+        ref: `A${index + 1}`, styleIndex
+      })));
+    }
+    if (path.endsWith("/sheet1.xml") && representativeStyleIndexes.length > 0) {
+      nextXml = applyCellStylesXml(nextXml, annualRepresentativeCells.map((ref) => ({
+        ref, styleIndex: representativeStyleIndexes[0]
+      })));
+    }
     file.content = encoder.encode(nextXml);
     file.size = file.content.length;
   });
@@ -519,11 +569,12 @@ function freezeWorkbookFirstRowAndColumn(
   return toUint8Array(CFB.write(container, { fileType: "zip", type: "array" }));
 }
 
-function applyLegacyTagFillStyles(
+function applyWorkbookFillStyles(
   container: XlsxCfbContainer,
   decoder: TextDecoder,
   encoder: TextEncoder,
-  colors: string[]
+  colors: string[],
+  fontColor?: string
 ): number[] {
   const stylesIndex = container.FullPaths.findIndex((path) => path.endsWith("/xl/styles.xml"));
   const stylesFile = stylesIndex >= 0 ? container.FileIndex[stylesIndex] : undefined;
@@ -542,7 +593,7 @@ function applyLegacyTagFillStyles(
 
   const normalizedColors = colors.map(normalizeWorkbookColor);
   const fonts = normalizedColors
-    .map((color) => `<font><sz val="12"/><color rgb="FF${color}"/><name val="Calibri"/></font>`)
+    .map((color) => `<font><sz val="12"/><color rgb="FF${fontColor ? normalizeWorkbookColor(fontColor) : color}"/><name val="Calibri"/></font>`)
     .join("");
   const fills = normalizedColors
     .map((color) =>
@@ -569,10 +620,9 @@ function applyLegacyTagFillStyles(
   return normalizedColors.map((_color, index) => cellXfsCount + index);
 }
 
-function applyLegacyTagSheetFillXml(xml: string, styleIndexes: number[]): string {
-  return styleIndexes.reduce((nextXml, styleIndex, index) => {
-    const cellRef = `A${index + 1}`;
-    const escapedCellRef = cellRef.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function applyCellStylesXml(xml: string, cells: { ref: string; styleIndex: number }[]): string {
+  return cells.reduce((nextXml, { ref, styleIndex }) => {
+    const escapedCellRef = ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const styledCellPattern = new RegExp(`(<c\\b(?=[^>]*\\br="${escapedCellRef}")[^>]*?)\\s+s="\\d+"([^>]*>)`);
     const unstyledCellPattern = new RegExp(`(<c\\b(?=[^>]*\\br="${escapedCellRef}")[^>]*?)(>)`);
     const styledXml = nextXml.replace(styledCellPattern, `$1 s="${styleIndex}"$2`);
@@ -583,9 +633,10 @@ function applyLegacyTagSheetFillXml(xml: string, styleIndexes: number[]): string
   }, xml);
 }
 
-function applyFrozenPaneXml(xml: string): string {
+function applyFrozenPaneXml(xml: string, freezeColumns: 1 | 2): string {
+  const firstScrollableColumn = freezeColumns === 2 ? "C" : "B";
   const frozenSheetViews =
-    '<sheetViews><sheetView workbookViewId="0"><pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/><selection pane="topRight" activeCell="B1" sqref="B1"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/><selection pane="bottomRight" activeCell="B2" sqref="B2"/></sheetView></sheetViews>';
+    `<sheetViews><sheetView workbookViewId="0"><pane xSplit="${freezeColumns}" ySplit="1" topLeftCell="${firstScrollableColumn}2" activePane="bottomRight" state="frozen"/><selection pane="topRight" activeCell="${firstScrollableColumn}1" sqref="${firstScrollableColumn}1"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/><selection pane="bottomRight" activeCell="${firstScrollableColumn}2" sqref="${firstScrollableColumn}2"/></sheetView></sheetViews>`;
 
   if (/<sheetViews[\s\S]*?<\/sheetViews>/.test(xml)) {
     return xml.replace(/<sheetViews[\s\S]*?<\/sheetViews>/, frozenSheetViews);

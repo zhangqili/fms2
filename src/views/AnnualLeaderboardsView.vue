@@ -186,7 +186,7 @@ async function saveRepresentatives(): Promise<void> {
     if (currentVersion === loadVersion) {
       data.representativePersonIds = settings.representativePersonIds;
       cancelEditing();
-      statusMessage.value = `${data.year} 年代表人物已保存。`;
+      statusMessage.value = `${data.year} 年代表人物已保存到本机，可通过“备份年度人物”下载备份。`;
     }
   } catch (error) {
     if (currentVersion === loadVersion) {
@@ -212,7 +212,10 @@ onBeforeUnmount(() => {
 <template>
   <section class="page annual-page">
     <PageHeader title="年榜" description="按年查看榜单成绩，记录这一年的代表人物。">
-      <RouterLink class="button" to="/annual-leaderboards/trends">年榜走势</RouterLink>
+      <div class="header-actions">
+        <RouterLink class="button" to="/settings#annual-representatives-backup">备份年度人物</RouterLink>
+        <RouterLink class="button" to="/annual-leaderboards/trends">年榜走势</RouterLink>
+      </div>
     </PageHeader>
 
     <div class="annual-layout" :class="{ 'has-years': years.length > 0 }">

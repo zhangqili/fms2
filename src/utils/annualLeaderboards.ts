@@ -1,5 +1,13 @@
 export const MAX_ANNUAL_REPRESENTATIVES = 3;
 
+export function annualRankDisplay(
+  rank: number | "OUT" | null,
+  year: number,
+  currentYear: number
+): number | string | null {
+  return rank !== null && year === currentYear ? `${rank}*` : rank;
+}
+
 export function normalizeAnnualRepresentativeIds(
   personIds: readonly string[],
   eligiblePersonIds: ReadonlySet<string>
