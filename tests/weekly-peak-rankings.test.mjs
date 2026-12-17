@@ -6,6 +6,7 @@ import { createServer } from "vite";
 
 let vite;
 let calculateWeeklyPeakRankings;
+let exportWeeklyPeakRankingsWorkbook;
 
 before(async () => {
   vite = await createServer({
@@ -16,6 +17,7 @@ before(async () => {
     server: { middlewareMode: true, ws: false, watch: null }
   });
   ({ calculateWeeklyPeakRankings } = await vite.ssrLoadModule("/src/repositories/weeklyPeakRankingsRepository.ts"));
+  ({ exportWeeklyPeakRankingsWorkbook } = await vite.ssrLoadModule("/src/repositories/excelExportRepository.ts"));
 });
 
 const person = (id, name = id, archived = false) => ({ id, name, archived });
@@ -47,14 +49,14 @@ test("multiple saved leaderboards on the same date or in the same calendar week 
   assert.equal(rows.length, 3);
 });
 
-test("equal scores share competition ranks with stable display ordering", () => {
+test("equal scores receive consecutive unique ranks, with earlier dates ahead of better weekly places", () => {
   const people = [person("a", "Alpha"), person("b", "Beta")];
   const boards = [board("older", "2025-01-01"), board("newer", "2026-12-01")];
-  const entries = [entry("older", "a", 100), entry("newer", "b", 100, 2), entry("newer", "a", 80, 3)];
+  const entries = [entry("older", "a", 100, 9), entry("newer", "b", 100, 1), entry("newer", "a", 80, 3)];
   const original = structuredClone({ people, boards, entries });
   const rows = calculateWeeklyPeakRankings(people, boards, entries);
-  assert.deepEqual(rows.map((row) => row.rank), [1, 1, 3]);
-  assert.deepEqual(rows.map((row) => row.leaderboardId), ["newer", "older", "newer"]);
+  assert.deepEqual(rows.map((row) => row.rank), [1, 2, 3]);
+  assert.deepEqual(rows.map((row) => row.leaderboardId), ["older", "newer", "newer"]);
   assert.deepEqual(calculateWeeklyPeakRankings([...people].reverse(), [...boards].reverse(), [...entries].reverse()), rows);
   assert.deepEqual({ people, boards, entries }, original);
 });
@@ -88,17 +90,51 @@ test("duplicate records for the same person and board keep one best score withou
 test("board dates take priority with creation-date fallback, and invalid dates leave valid scores visible", () => {
   const boards = [board("dated", "2020-01-01"), board("fallback", null), board("invalid", "bad-date")];
   const rows = calculateWeeklyPeakRankings([person("a")], boards, boards.map((b) => entry(b.id, "a", 10)));
-  assert.deepEqual(rows.map((row) => row.leaderboardId), ["fallback", "dated", "invalid"]);
-  assert.equal(rows[0].leaderboardDate, "2026-12-01T12:00:00Z");
-  assert.equal(rows[1].leaderboardDate, "2020-01-01");
+  assert.deepEqual(rows.map((row) => row.leaderboardId), ["dated", "fallback", "invalid"]);
+  assert.equal(rows[0].leaderboardDate, "2020-01-01");
+  assert.equal(rows[1].leaderboardDate, "2026-12-01T12:00:00Z");
   assert.equal(rows[2].leaderboardDate, null);
 });
 
-test("decimal score ties use the existing ten-decimal ranking precision", () => {
+test("decimal scores keep their full numeric order and distinct positions", () => {
   const rows = calculateWeeklyPeakRankings([person("a"), person("b"), person("c")], [board("one")], [
     entry("one", "a", 10.00000000001), entry("one", "b", 10.00000000002), entry("one", "c", 9.5)
   ]);
-  assert.deepEqual(rows.map((row) => row.rank), [1, 1, 3]);
+  assert.deepEqual(rows.map((row) => row.rank), [1, 2, 3]);
+  assert.deepEqual(rows.map((row) => row.personId), ["b", "a", "c"]);
+});
+
+test("scores on the same date still have unique stable ranks", () => {
+  const people = [person("b", "Beta"), person("a", "Alpha")];
+  const entries = people.map((person) => entry("one", person.id, 100, 1));
+  const rows = calculateWeeklyPeakRankings(people, [board("one")], entries);
+  assert.deepEqual(rows.map((row) => [row.personId, row.rank]), [["a", 1], ["b", 2]]);
+  assert.deepEqual(calculateWeeklyPeakRankings(people, [board("one")], [...entries].reverse()), rows);
+});
+
+test("Excel keeps selected rows, original ranks, dates and numeric point values", async () => {
+  const { utils } = await import("xlsx");
+  const rows = calculateWeeklyPeakRankings([person("a", "Alpha"), person("b", "Beta")],
+    [board("older", "2025-01-01"), board("newer", "2026-12-01")], [
+      entry("older", "a", 100, 2), entry("older", "b", 95, 3), entry("newer", "a", 90, 1)
+    ]).filter((row) => row.personId === "a");
+  const workbook = await exportWeeklyPeakRankingsWorkbook(rows);
+  const sheet = workbook.Sheets["单周峰值排名"];
+  assert.deepEqual(utils.sheet_to_json(sheet, { header: 1 }), [
+    ["点数排名", "姓名", "单周点数", "榜单日期", "榜单标题", "当期名次"],
+    [1, "Alpha", 100, "2025/01/01", "older", 2],
+    [3, "Alpha", 90, "2026/12/01", "newer", 1]
+  ]);
+  assert.equal(sheet.C2.t, "n");
+  assert.equal(sheet.A3.t, "n");
+});
+
+test("Excel supports header-only results without invalid ranges", async () => {
+  const { utils } = await import("xlsx");
+  const workbook = await exportWeeklyPeakRankingsWorkbook([]);
+  const sheet = workbook.Sheets["单周峰值排名"];
+  assert.equal(utils.sheet_to_json(sheet, { header: 1 }).length, 1);
+  assert.equal(sheet["!autofilter"].ref, "A1:F1");
 });
 
 test("empty data returns an empty ranking", () => {

@@ -1,5 +1,6 @@
 import { db } from "@/db";
 import { calculateAnnualLeaderboard, type AnnualRankTrendData } from "@/repositories/annualLeaderboardsRepository";
+import type { WeeklyPeakRankingRow } from "@/repositories/weeklyPeakRankingsRepository";
 import {
   calculatePersonOverallMetrics,
   leaderboardDisplayTitle,
@@ -7,6 +8,7 @@ import {
 } from "@/repositories/leaderboardsRepository";
 import type { Leaderboard, LeaderboardEntry, Person, PersonTag, Tag } from "@/types/models";
 import { PRIMARY_ANNUAL_REPRESENTATIVE_COLOR, annualRankDisplay, isPrimaryAnnualRepresentative, normalizeAnnualRepresentativeIds } from "@/utils/annualLeaderboards";
+import { displayDate } from "@/utils/dates";
 import type { WorkBook } from "xlsx";
 
 type CellValue = string | number | null;
@@ -40,6 +42,24 @@ interface XlsxCfbFile {
 export interface OverallWorkbookOptions {
   leaderboardIds: string[];
   personIds: string[];
+}
+
+export async function exportWeeklyPeakRankingsWorkbook(rows: WeeklyPeakRankingRow[]): Promise<WorkBook> {
+  const { utils } = await import("xlsx");
+  const sheet = utils.aoa_to_sheet([
+    ["点数排名", "姓名", "单周点数", "榜单日期", "榜单标题", "当期名次"],
+    ...rows.map((row) => [
+      row.rank, row.personName, row.score, row.leaderboardDate ? displayDate(row.leaderboardDate) : "",
+      row.leaderboardTitle, row.weeklyRank
+    ])
+  ]);
+  sheet["!cols"] = [{ wch: 10 }, { wch: 18 }, { wch: 14 }, { wch: 14 }, { wch: 30 }, { wch: 10 }];
+  sheet["!rows"] = [{ hpt: 18 }, ...rows.map(() => ({ hpt: 16 }))];
+  sheet["!autofilter"] = { ref: utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length, c: 5 } }) };
+  const workbook = utils.book_new() as FmsWorkbook;
+  utils.book_append_sheet(workbook, sheet, "单周峰值排名");
+  workbook.__fms2FreezeColumns = 2;
+  return workbook;
 }
 
 export async function exportAnnualRankTrendsWorkbook(
@@ -250,6 +270,10 @@ export function legacyExportFilename(): string {
 
 export function topTenAverageExportFilename(): string {
   return `fms2-leaderboard-top10-average-${todayStamp()}.xlsx`;
+}
+
+export function weeklyPeakRankingsExportFilename(): string {
+  return `fms2-weekly-peak-rankings-${todayStamp()}.xlsx`;
 }
 
 export function leaderboardDigitalDate(leaderboard: Leaderboard): number {

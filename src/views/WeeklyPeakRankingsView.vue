@@ -3,12 +3,15 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
 
 import PageHeader from "@/components/PageHeader.vue";
+import { downloadWorkbook, exportWeeklyPeakRankingsWorkbook, weeklyPeakRankingsExportFilename } from "@/repositories/excelExportRepository";
 import { getWeeklyPeakRankings, type WeeklyPeakRankingRow } from "@/repositories/weeklyPeakRankingsRepository";
 import { displayDate } from "@/utils/dates";
 
 const rows = ref<WeeklyPeakRankingRow[]>([]);
 const loading = ref(true);
 const loadError = ref("");
+const exporting = ref(false);
+const exportError = ref("");
 const query = ref("");
 const page = ref(1);
 const pageSize = 100;
@@ -27,10 +30,28 @@ const filteredRows = computed(() => {
 const pageCount = computed(() => Math.max(1, Math.ceil(filteredRows.value.length / pageSize)));
 const visibleRows = computed(() => filteredRows.value.slice((page.value - 1) * pageSize, page.value * pageSize));
 
+async function exportRankings(): Promise<void> {
+  if (loading.value || exporting.value || loadError.value || !filteredRows.value.length) {
+    return;
+  }
+  const snapshot = filteredRows.value;
+  exporting.value = true;
+  exportError.value = "";
+  try {
+    const workbook = await exportWeeklyPeakRankingsWorkbook(snapshot);
+    await downloadWorkbook(workbook, weeklyPeakRankingsExportFilename());
+  } catch (error) {
+    exportError.value = error instanceof Error ? error.message : "导出失败，请重试。";
+  } finally {
+    exporting.value = false;
+  }
+}
+
 async function loadData(): Promise<void> {
   const version = ++loadVersion;
   loading.value = true;
   loadError.value = "";
+  exportError.value = "";
   try {
     const nextRows = await getWeeklyPeakRankings();
     if (version === loadVersion) {
@@ -59,6 +80,9 @@ onUnmounted(() => { loadVersion += 1; });
       <div class="header-actions">
         <RouterLink class="button" to="/leaderboards">查看榜单</RouterLink>
         <button class="button" type="button" :disabled="loading" @click="loadData">刷新</button>
+        <button class="button primary" type="button" :disabled="loading || exporting || !!loadError || !filteredRows.length" @click="exportRankings">
+          {{ exporting ? "导出中" : "导出 Excel" }}
+        </button>
       </div>
     </PageHeader>
 
@@ -75,17 +99,18 @@ onUnmounted(() => { loadVersion += 1; });
           <span class="list-meta" role="status">共 {{ filteredRows.length }} 条单周记录</span>
         </div>
         <p id="weekly-peaks-help" class="list-meta weekly-peaks-help">
-          按有效上榜点数从高到低排列，同分并列。每人每期计入一次，搜索保留历史总排名。
+          按点数从高到低连续排名，同分时日期早的排前面。每人每期计入一次，搜索保留历史总排名，导出包含当前搜索结果的全部分页。
         </p>
+        <p v-if="exportError" class="weekly-peaks-error" role="alert">{{ exportError }}</p>
         <p v-if="!filteredRows.length" class="empty">未找到匹配的单周记录。</p>
         <div v-else class="weekly-peaks-scroll" role="region" aria-label="单周峰值点数排行榜" aria-describedby="weekly-peaks-help" tabindex="0">
           <table class="weekly-peaks-table">
             <colgroup>
-              <col style="width: 80px" />
-              <col style="width: 120px" />
-              <col style="width: 120px" />
+              <col style="width: 72px" />
+              <col style="width: 112px" />
+              <col style="width: 104px" />
               <col />
-              <col style="width: 100px" />
+              <col style="width: 88px" />
             </colgroup>
             <thead>
               <tr>
@@ -102,7 +127,7 @@ onUnmounted(() => { loadVersion += 1; });
                 <td><RouterLink :to="`/people/${row.personId}`">{{ row.personName }}</RouterLink></td>
                 <td class="weekly-peak-score">{{ scoreFormatter.format(row.score) }}</td>
                 <td>
-                  <RouterLink :to="`/leaderboards/${row.leaderboardId}`" class="weekly-peak-board">
+                  <RouterLink :to="`/leaderboards/${row.leaderboardId}`" class="weekly-peak-board" :title="row.leaderboardTitle">
                     <span>{{ displayDate(row.leaderboardDate) }}</span>
                     <span v-if="row.leaderboardTitle" class="list-meta">{{ row.leaderboardTitle }}</span>
                   </RouterLink>
@@ -130,7 +155,7 @@ onUnmounted(() => { loadVersion += 1; });
 
 .weekly-peaks-toolbar {
   align-items: center;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 
 .weekly-peaks-toolbar .field {
@@ -139,7 +164,9 @@ onUnmounted(() => { loadVersion += 1; });
 }
 
 .weekly-peaks-help {
-  margin: 0 0 12px;
+  margin: 0 0 8px;
+  font-size: 0.75rem;
+  line-height: 1.5;
 }
 
 .weekly-peaks-scroll {
@@ -152,14 +179,16 @@ onUnmounted(() => { loadVersion += 1; });
 .weekly-peaks-table {
   width: 100%;
   table-layout: fixed;
-  min-width: 680px;
+  min-width: 600px;
   border-spacing: 0;
   font-variant-numeric: tabular-nums;
+  font-size: 0.8125rem;
+  line-height: 1.35;
 }
 
 .weekly-peaks-table th,
 .weekly-peaks-table td {
-  padding: 10px 12px;
+  padding: 6px 8px;
   border-bottom: 1px solid #edf2f0;
   text-align: right;
 }
@@ -170,7 +199,7 @@ onUnmounted(() => { loadVersion += 1; });
   z-index: 1;
   color: #657276;
   background: #edf4f1;
-  font-size: 0.875rem;
+  font-size: 0.75rem;
   white-space: nowrap;
 }
 
@@ -196,8 +225,30 @@ onUnmounted(() => { loadVersion += 1; });
 }
 
 .weekly-peak-board {
-  display: grid;
-  gap: 2px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.weekly-peak-board > span:first-child {
+  flex-shrink: 0;
+}
+
+.weekly-peak-board .list-meta {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.weekly-peaks-page :deep(.page-header h1) {
+  font-size: 1.6rem;
+}
+
+.weekly-peaks-page :deep(.page-header p) {
+  font-size: 0.875rem;
 }
 
 .weekly-peaks-pagination {

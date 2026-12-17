@@ -59,16 +59,8 @@ export function calculateWeeklyPeakRankings(
     }
   }
 
-  let previousScore: string | null = null;
-  let rank = 0;
-  return [...rowsByPersonAndBoard.values()].sort(compareWeeklyPeaks).map((row, index) => {
-    const scoreKey = row.score.toFixed(10);
-    if (scoreKey !== previousScore) {
-      rank = index + 1;
-    }
-    previousScore = scoreKey;
-    return { ...row, rank };
-  });
+  return [...rowsByPersonAndBoard.values()].sort(compareWeeklyPeaks)
+    .map((row, index) => ({ ...row, rank: index + 1 }));
 }
 
 function compareWeeklyPeaks(left: WeeklyPeakRankingRow, right: WeeklyPeakRankingRow): number {
@@ -76,9 +68,9 @@ function compareWeeklyPeaks(left: WeeklyPeakRankingRow, right: WeeklyPeakRanking
   if (scoreDifference !== 0) {
     return scoreDifference;
   }
-  const leftTime = left.leaderboardDate ? Date.parse(left.leaderboardDate) : -Infinity;
-  const rightTime = right.leaderboardDate ? Date.parse(right.leaderboardDate) : -Infinity;
-  return (rightTime - leftTime) || left.weeklyRank - right.weeklyRank ||
+  const leftTime = left.leaderboardDate ? Date.parse(left.leaderboardDate) : Infinity;
+  const rightTime = right.leaderboardDate ? Date.parse(right.leaderboardDate) : Infinity;
+  return (leftTime - rightTime) || left.weeklyRank - right.weeklyRank ||
     left.personName.localeCompare(right.personName, "zh-CN") || left.personId.localeCompare(right.personId) ||
     left.leaderboardId.localeCompare(right.leaderboardId) || left.entryId.localeCompare(right.entryId);
 }
