@@ -12,6 +12,7 @@ import PeopleView from "@/views/PeopleView.vue";
 import PersonDetailView from "@/views/PersonDetailView.vue";
 import SettingsView from "@/views/SettingsView.vue";
 import TagsView from "@/views/TagsView.vue";
+import WeeklyPeakRankingsView from "@/views/WeeklyPeakRankingsView.vue";
 
 const routes: RouteRecordRaw[] = [
   { path: "/", name: "home", component: HomeView },
@@ -19,6 +20,7 @@ const routes: RouteRecordRaw[] = [
   { path: "/people/:id", name: "person-detail", component: PersonDetailView, props: true },
   { path: "/tags", name: "tags", component: TagsView },
   { path: "/leaderboards", name: "leaderboards", component: LeaderboardsView },
+  { path: "/leaderboards/weekly-peaks", name: "weekly-peak-rankings", component: WeeklyPeakRankingsView },
   { path: "/annual-leaderboards", name: "annual-leaderboards", component: AnnualLeaderboardsView },
   { path: "/annual-leaderboards/trends", name: "annual-rank-trends", component: AnnualRankTrendsView },
   {

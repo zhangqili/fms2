@@ -26,7 +26,10 @@ onMounted(() => {
 <template>
   <section class="page">
     <PageHeader title="榜单" description="每次榜单保存自己的分数快照和变动状态。">
-      <RouterLink class="button primary" to="/leaderboards/new">新建榜单</RouterLink>
+      <div class="header-actions">
+        <RouterLink class="button" to="/leaderboards/weekly-peaks">单周峰值排名</RouterLink>
+        <RouterLink class="button primary" to="/leaderboards/new">新建榜单</RouterLink>
+      </div>
     </PageHeader>
 
     <section class="panel">

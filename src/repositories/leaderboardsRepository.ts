@@ -783,7 +783,7 @@ function sortLeaderboardsByDateAsc(leaderboards: Leaderboard[]): Leaderboard[] {
   });
 }
 
-function isEffectiveScoredEntry(entry: LeaderboardEntry): boolean {
+export function isEffectiveScoredEntry(entry: LeaderboardEntry): boolean {
   return entry.includedInRanking && entry.rank !== null && (entry.scoreSnapshot ?? 0) > 0;
 }
 

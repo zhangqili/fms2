@@ -9,7 +9,8 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
-    "test:annual": "node tests/annual-leaderboards.test.mjs && node tests/annual-navigation.test.mjs"
+    "test:annual": "node tests/annual-leaderboards.test.mjs && node tests/annual-navigation.test.mjs",
+    "test:weekly": "node tests/weekly-peak-rankings.test.mjs"
   },
   "dependencies": {
     "@vueuse/core": "^11.3.0",
