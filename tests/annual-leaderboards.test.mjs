@@ -19,6 +19,10 @@ let importLegacyFmsWorkbook;
 let exportAnnualRankTrendsWorkbook;
 let annualRankDisplay;
 let leaderboardDigitalDate;
+let annualYearForDate;
+let currentAnnualYear;
+let annualDateRange;
+let ganzhiYear;
 
 before(async () => {
   const setupTimeout = setTimeout(() => {
@@ -43,6 +47,8 @@ before(async () => {
     ));
     ({ parseAnnualLeaderboardYear, normalizeAnnualRepresentativeIds, validateAnnualRepresentativeIds, annualRankDisplay } =
       await vite.ssrLoadModule("/src/utils/annualLeaderboards.ts"));
+    ({ annualYearForDate, currentAnnualYear, annualDateRange, ganzhiYear } =
+      await vite.ssrLoadModule("/src/utils/annualCalendar.ts"));
     ({ previewLegacyFmsWorkbook, importLegacyFmsWorkbook } = await vite.ssrLoadModule(
       "/src/repositories/legacyFmsImportRepository.ts"
     ));
@@ -67,11 +73,49 @@ function entry(leaderboardId, personId, scoreSnapshot, rank, includedInRanking =
   return { id: `entry-${++entryId}`, leaderboardId, personId, scoreSnapshot, rank, includedInRanking };
 }
 
+test("the inaugural 己亥 season includes all of 2019 and ends at the start of 2020 Lichun", () => {
+  assert.equal(annualDateRange(2018), "2018-02-04 至 2018-12-31");
+  assert.equal(annualDateRange(2019), "2019-01-01 至 2020-02-03");
+  assert.equal(annualDateRange(2020), "2020-02-04 至 2021-02-02");
+  assert.equal(annualDateRange(2025), "2025-02-03 至 2026-02-03");
+  const days = ["2018-12-31", "2019-01-01", "2019-02-03", "2020-01-01", "2020-02-03", "2020-02-04"];
+  assert.deepEqual(days.map(annualYearForDate), [2018, 2019, 2019, 2019, 2019, 2020]);
+  const boards = days.slice(1, -1).map((day) => board(day, day));
+  const entries = boards.map(({ id }, i) => entry(id, "a", i + 1, 1));
+  assert.deepEqual(calculateAnnualRankTrends([person("a")], boards, entries, []).years, [2019]);
+  assert.equal(calculateAnnualLeaderboard(2019, [person("a")], boards, entries)[0].weeklyAverageScore, 2.5);
+});
+
+test("Ganzhi names follow the sixty-year cycle independently of lunar new year", () => {
+  assert.deepEqual([2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026, 2027].map(ganzhiYear),
+    ["己亥年", "庚子年", "辛丑年", "壬寅年", "癸卯年", "甲辰年", "乙巳年", "丙午年", "丁未年"]);
+  assert.equal(ganzhiYear(1984), "甲子年");
+  assert.equal(ganzhiYear(2044), ganzhiYear(1984));
+  assert.equal(new Set(Array.from({ length: 60 }, (_, i) => ganzhiYear(1984 + i))).size, 60);
+});
+
+test("Lichun dates follow the almanac and fall back to February 4 outside its range", () => {
+  for (const [year, day] of [[1900, 4], [1901, 4], [1943, 5], [1980, 5], [2017, 3], [2021, 3],
+    [2024, 4], [2025, 3], [2026, 4], [2027, 4], [2029, 3], [2050, 3], [2083, 3], [2100, 4], [2101, 4]]) {
+    assert.equal(annualYearForDate(`${year}-02-0${day - 1}`), year - 1);
+    assert.equal(annualYearForDate(`${year}-02-0${day}`), year);
+    const before = new Date(year, 1, day - 1, 23, 59, 59, 999);
+    const after = new Date(year, 1, day, 0, 0);
+    assert.equal(currentAnnualYear(before), year - 1);
+    assert.equal(currentAnnualYear(after), year);
+    assert.equal(annualYearForDate(before.toISOString()), year - 1);
+    assert.equal(annualYearForDate(after.toISOString()), year);
+  }
+  for (const value of [null, "", "not-a-date", "2025-02-29", "2026-02-31"]) {
+    assert.equal(annualYearForDate(value), null);
+  }
+});
+
 test("annual average counts only effective appearances; peak is the best weekly rank", () => {
   const boards = [
-    board("w1", "2024-01-01"), board("w2", "2024-01-08"),
-    board("w3", "2024-01-15"), board("w4", "2024-01-22"),
-    board("w5", "2024-01-29"), board("w6", "2024-02-05")
+    board("w1", "2024-03-01"), board("w2", "2024-03-08"),
+    board("w3", "2024-03-15"), board("w4", "2024-03-22"),
+    board("w5", "2024-03-29"), board("w6", "2024-04-05")
   ];
   const rows = calculateAnnualLeaderboard(2024, [person("a"), person("b"), person("inactive")], boards, [
     entry("w1", "a", 10, 5), entry("w2", "a", 20, 2),
@@ -93,23 +137,24 @@ test("year boundaries use board dates before creation dates, with creation-date 
   const boards = [
     board("dec", "2023-12-31"), board("jan", "2024-01-01"),
     board("fallback", null, "2024-07-01T12:00:00Z"),
-    board("next", "2025-01-01"), board("invalid", "invalid-date")
+    board("next", "2025-02-02"), board("invalid", "invalid-date"),
+    board("lichun", "2025-02-03")
   ];
   const entries = [
     entry("dec", "a", 900, 1), entry("jan", "a", 12, 4),
     entry("fallback", "a", 24, 2), entry("next", "a", 800, 1),
-    entry("invalid", "a", 700, 1), entry("missing-board", "a", 600, 1)
+    entry("invalid", "a", 700, 1), entry("missing-board", "a", 600, 1), entry("lichun", "a", 30, 3)
   ];
-  assert.equal(calculateAnnualLeaderboard(2023, people, boards, entries)[0].weeklyAverageScore, 900);
-  assert.equal(calculateAnnualLeaderboard(2024, people, boards, entries)[0].weeklyAverageScore, 18);
-  assert.equal(calculateAnnualLeaderboard(2024, people, boards, entries)[0].annualPeakScore, 24);
-  assert.equal(calculateAnnualLeaderboard(2025, people, boards, entries)[0].weeklyAverageScore, 800);
+  assert.equal(calculateAnnualLeaderboard(2023, people, boards, entries)[0].weeklyAverageScore, 456);
+  assert.equal(calculateAnnualLeaderboard(2024, people, boards, entries)[0].weeklyAverageScore, 412);
+  assert.equal(calculateAnnualLeaderboard(2024, people, boards, entries)[0].annualPeakScore, 800);
+  assert.equal(calculateAnnualLeaderboard(2025, people, boards, entries)[0].weeklyAverageScore, 30);
   assert.deepEqual(calculateAnnualLeaderboard(2022, people, boards, entries), []);
 });
 
 test("annual ranks match the existing overall algorithm, rather than average-score order", () => {
   const people = [person("steady"), person("single"), person("archived", "Archived", true)];
-  const boards = [board("one", "2024-01-01"), board("two", "2024-01-02")];
+  const boards = [board("one", "2024-03-01"), board("two", "2024-03-02")];
   const entries = [
     entry("one", "steady", 30, 1), entry("two", "steady", 30, 1),
     entry("one", "single", 40, 2), entry("two", "archived", 10, 3)
@@ -127,7 +172,7 @@ test("annual ranks match the existing overall algorithm, rather than average-sco
 
 test("tied weekly scores and ranks still produce distinct annual ranks with deterministic ties", () => {
   const people = [person("b", "Beta"), person("a", "Alpha"), person("duplicate", "Alpha")];
-  const boards = [board("w1", "2024-01-01")];
+  const boards = [board("w1", "2024-03-01")];
   const entries = people.map((item) => entry("w1", item.id, 15, 1));
   const rows = calculateAnnualLeaderboard(2024, people, boards, entries);
   assert.deepEqual(rows.map((row) => row.personId), ["a", "duplicate", "b"]);
@@ -137,13 +182,13 @@ test("tied weekly scores and ranks still produce distinct annual ranks with dete
 
 test("multiple boards in the same natural week each count as an appearance", () => {
   const rows = calculateAnnualLeaderboard(2024, [person("a")], [
-    board("one", "2024-01-01"), board("two", "2024-01-02"), board("three", "2024-01-03")
+    board("one", "2025-01-01"), board("two", "2025-01-02"), board("three", "2025-01-03")
   ], [entry("one", "a", 1, 1), entry("two", "a", 2, 1), entry("three", "a", 2, 1)]);
   assert.equal(rows[0].weeklyAverageScore, 5 / 3);
 });
 
 test("empty years and people without effective entries have no annual rows", () => {
-  const boards = [board("w1", "2024-01-01")];
+  const boards = [board("w1", "2024-03-01")];
   assert.deepEqual(calculateAnnualLeaderboard(2024, [], boards, [entry("w1", "deleted-person", 10, 1)]), []);
   assert.deepEqual(calculateAnnualLeaderboard(2024, [person("a")], boards, [
     entry("w1", "a", 0, 1), entry("w1", "a", null, null, false)
@@ -152,7 +197,7 @@ test("empty years and people without effective entries have no annual rows", () 
 
 test("annual trends sort by global overall rank and match each independent annual leaderboard", () => {
   const people = [person("b"), person("a"), person("archived", "Archived", true), person("never")];
-  const boards = [board("new", "2025-01-01"), board("old", "2023-12-31"), board("mid", "2024-06-01")];
+  const boards = [board("new", "2025-02-03"), board("old", "2023-12-31"), board("mid", "2024-06-01")];
   const entries = [
     entry("old", "a", 80, 1), entry("old", "b", 20, 2),
     entry("mid", "a", 10, 3), entry("mid", "b", 30, 2),
@@ -178,7 +223,7 @@ test("annual trends sort by global overall rank and match each independent annua
 
 test("annual trends leave pre-debut years blank and show OUT in missed years, allowing returns", () => {
   const people = [person("a"), person("never")];
-  const boards = [2022, 2023, 2024, 2025, 2026].map((year) => board(String(year), `${year}-01-01`));
+  const boards = [2022, 2023, 2024, 2025, 2026].map((year) => board(String(year), `${year}-03-01`));
   const entries = [
     entry("2022", "a", 0, 1), entry("2023", "a", 10, 1),
     entry("2024", "a", 500, 1, false), entry("2024", "a", 100, null),
@@ -191,7 +236,7 @@ test("annual trends leave pre-debut years blank and show OUT in missed years, al
 
 test("annual trend highlights use the same per-year representative normalization as annual pages", () => {
   const people = ["a", "b", "c", "d", "absent"].map((id) => person(id));
-  const boards = [board("old", "2024-01-01"), board("new", "2025-01-01")];
+  const boards = [board("old", "2025-01-01"), board("new", "2025-02-03")];
   const entries = ["a", "b", "c", "d"].flatMap((id, index) => [
     entry("old", id, 40 - index, index + 1), entry("new", id, 40 - index, index + 1)
   ]);
@@ -211,6 +256,19 @@ test("annual trend highlights use the same per-year representative normalization
   assert.deepEqual([order("c", 2024), order("a", 2024), order("d", 2024)], [1, 2, 3]);
   assert.equal(order("b", 2025), 1);
   assert.equal(order("a", 2025), null);
+});
+
+test("a January-only former representative does not move to the preceding year or promote the second choice", async () => {
+  const people = [person("jan"), person("feb")];
+  const boards = [board("a", "2025-02-02"), board("b", "2025-02-03")];
+  const entries = [entry("a", "jan", 9, 1), entry("b", "feb", 6, 1)];
+  const settings = [{ year: 2025, representativePersonIds: ["jan", "feb"] }];
+  const result = calculateAnnualRankTrends(people, boards, entries, settings);
+  assert.deepEqual(result.years, [2024, 2025]);
+  assert.deepEqual(result.rows[0].cells.map((cell) => cell.rank), [1, "OUT"]);
+  assert.deepEqual(result.rows[0].cells.map((cell) => cell.isRepresentative), [false, false]);
+  assert.equal(result.rows[1].cells[1].representativeOrder, 2);
+  assert.deepEqual((await exportAnnualRankTrendsWorkbook(result, 2025)).__fms2AnnualRepresentativeCells, []);
 });
 
 test("annual trends handle empty data, invalid dates and missing settings without mutating inputs", () => {
@@ -256,6 +314,14 @@ test("legacy xlsx preview reads annual selections in the same file, including em
   assert.equal(preview.tagCount, 1);
 });
 
+test("legacy xlsx accepts both pre-reform and Lichun years for saved January selections", async () => {
+  const preview = await previewLegacyFmsWorkbook(await legacyWorkbookFile([
+    annualHeaders, [2023, "Alpha"], [2025, "Beta"]
+  ]));
+  assert.deepEqual(preview.errors, []);
+  assert.equal(preview.annualRepresentativeCount, 2);
+});
+
 test("legacy xlsx files without annual metadata remain importable and an annual second sheet is not read as tags", async () => {
   const old = await previewLegacyFmsWorkbook(await legacyWorkbookFile(null));
   assert.deepEqual(old.errors, []);
@@ -293,7 +359,11 @@ test("legacy export creation-date fallback uses the same local calendar as annua
   assert.equal(leaderboardDigitalDate({ boardDate: "2025-12-31", legacyDigitalDate: null, createdAt }), 20251231);
 });
 
-test("provisional annual ranks have an asterisk only in the current year and settle at the year boundary", () => {
+test("provisional ranks and OUT persist through January and settle at Lichun", () => {
+  const january = currentAnnualYear(new Date(2026, 0, 1));
+  assert.equal(annualRankDisplay(2, 2025, january), "2*");
+  assert.equal(annualRankDisplay("OUT", 2025, january), "OUT*");
+  assert.equal(annualRankDisplay(2, 2025, currentAnnualYear(new Date(2026, 1, 4))), 2);
   assert.equal(annualRankDisplay(1, 2026, 2026), "1*");
   assert.equal(annualRankDisplay("OUT", 2026, 2026), "OUT*");
   assert.equal(annualRankDisplay(null, 2026, 2026), null);
@@ -321,11 +391,12 @@ test("annual trend Excel preserves displayed years, ordering, OUT, empty cells a
   };
   const workbook = await exportAnnualRankTrendsWorkbook(data, 2026);
   assert.deepEqual(utils.sheet_to_json(workbook.Sheets["年榜走势"], { header: 1, defval: null }), [
-    ["总榜排名", "姓名", 2025, 2026], [1, "Alpha", 2, "1*"], [2, "Beta", null, "OUT*"], [3, "Gamma", null, "3*"]
+    ["总榜排名", "姓名", "乙巳年（2025）", "丙午年（2026）"], [1, "Alpha", 2, "1*"], [2, "Beta", null, "OUT*"], [3, "Gamma", null, "3*"]
   ]);
   assert.deepEqual(workbook.__fms2AnnualRepresentativeCells, [{ ref: "D2", order: 1 }]);
   assert.equal(workbook.__fms2FreezeColumns, 2);
-  assert.match(workbook.Sheets["年榜走势"].D1.c[0].t, /未截止/);
+  assert.equal(workbook.Sheets["年榜走势"].C1.c[0].t, "2025-02-03 至 2026-02-03");
+  assert.match(workbook.Sheets["年榜走势"].D1.c[0].t, /未截止.*立春/);
   assert.deepEqual(data.rows[0].cells.map((cell) => cell.rank), [2, 1]);
 });
 
@@ -341,8 +412,8 @@ test("annual tabs are independent per year and opening the same year only activa
   const second = store.openAnnualLeaderboardTab(2024);
   assert.notEqual(first, second);
   assert.deepEqual(store.tabs.map(({ title, routePath, kind }) => ({ title, routePath, kind })), [
-    { title: "2025 年榜", routePath: "/annual-leaderboards/2025", kind: "annual-leaderboard" },
-    { title: "2024 年榜", routePath: "/annual-leaderboards/2024", kind: "annual-leaderboard" }
+    { title: "乙巳年榜 · 2025", routePath: "/annual-leaderboards/2025", kind: "annual-leaderboard" },
+    { title: "甲辰年榜 · 2024", routePath: "/annual-leaderboards/2024", kind: "annual-leaderboard" }
   ]);
   assert.equal(store.openAnnualLeaderboardTab(2025), first);
   assert.equal(store.tabs.length, 2);

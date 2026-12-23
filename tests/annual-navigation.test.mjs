@@ -73,7 +73,7 @@ function createFixture(years = [2025, 2024]) {
       year,
       rows: [{ personId: `person-${year}`, personName: `Person ${year}`, annualRank: 1,
         weeklyAverageScore: 10, annualPeakScore: 20, weeklyPeakRank: 1 }],
-      representativePersonIds: []
+      representativePersonIds: [], formerRepresentatives: []
     }])),
     async listYears() { return [...fixture.years]; },
     async getData(year) { return structuredClone(fixture.data[year]); },
@@ -146,7 +146,7 @@ test("entry opens the latest year; year selection, back/forward and person round
   const { router, tabs, state } = await mountPage("/annual-leaderboards");
   await waitFor(() => state().annualData?.year === 2025);
   assert.equal(router.currentRoute.value.path, "/annual-leaderboards/2025");
-  assert.equal(tabs.tabs[0].title, "2025 年榜");
+  assert.equal(tabs.tabs[0].title, "乙巳年榜 · 2025");
   state().selectYear(2024);
   await waitFor(() => state().annualData?.year === 2024);
   assert.equal(state().selectedYear, 2024);
@@ -159,7 +159,7 @@ test("entry opens the latest year; year selection, back/forward and person round
   router.back();
   await waitFor(() => state().annualData?.year === 2024);
   assert.equal(tabs.tabs.length, 2);
-  assert.equal(tabs.activeTab.title, "2024 年榜");
+  assert.equal(tabs.activeTab.title, "甲辰年榜 · 2024");
 });
 
 test("direct year URLs load that year and repeated navigation reuses its annual tab", async () => {
@@ -172,7 +172,7 @@ test("direct year URLs load that year and repeated navigation reuses its annual 
   await router.push("/annual-leaderboards/2024");
   await waitFor(() => state().annualData?.year === 2024);
   assert.equal(tabs.tabs.length, 2);
-  assert.equal(tabs.activeTab.title, "2024 年榜");
+  assert.equal(tabs.activeTab.title, "甲辰年榜 · 2024");
 });
 
 test("an empty database creates no annual tab and invalid or missing years show errors", async () => {
@@ -188,7 +188,7 @@ test("an empty database creates no annual tab and invalid or missing years show 
   assert.equal(invalid.tabs.tabs.length, 0);
   await invalid.router.push("/annual-leaderboards/2030");
   await waitFor(() => !invalid.state().loading);
-  assert.match(invalid.state().loadError, /2030 年暂无榜单/);
+  assert.match(invalid.state().loadError, /庚戌年（2030）暂无榜单/);
   assert.equal(invalid.tabs.tabs.length, 0);
 });
 
@@ -202,7 +202,7 @@ test("a slow previous year's load cannot replace the current year or open a stal
   slow.resolve(structuredClone(fixture.data[2025]));
   await flush();
   assert.equal(state().annualData.year, 2024);
-  assert.deepEqual(tabs.tabs.map((tab) => tab.title), ["2024 年榜"]);
+  assert.deepEqual(tabs.tabs.map((tab) => tab.title), ["甲辰年榜 · 2024"]);
 });
 
 test("switching years discards drafts and an old save cannot cancel the new year's editing", async () => {
@@ -268,6 +268,29 @@ test("representative order can be changed and survives save/reload with matching
     ["b", "representative-purple"], ["c", "representative-red"], ["a", "representative-orange"]
   ]);
   assert.deepEqual(state().annualData.rows.map((person) => person.personId), ["a", "b", "c", "d"]);
+});
+
+test("a saved pre-Lichun choice stays visible until the user removes and saves it", async () => {
+  const fixture = createFixture();
+  addRepresentativeCandidates(fixture, 2025);
+  fixture.data[2025].representativePersonIds = ["former", "a"];
+  fixture.data[2025].formerRepresentatives = [{ personId: "former", personName: "Former" }];
+  const { state } = await mountPage("/annual-leaderboards/2025");
+  await waitFor(() => state().annualData?.year === 2025);
+  assert.deepEqual(state().representatives.map((person) => person.personId), ["former", "a"]);
+  assert.equal(state().representativeClasses.get("a"), "representative-red");
+  state().startEditing();
+  state().removeDraftRepresentative("former");
+  state().cancelEditing();
+  assert.deepEqual(state().annualData.representativePersonIds, ["former", "a"]);
+  state().startEditing();
+  state().removeDraftRepresentative("former");
+  state().toggleDraftRepresentative("former");
+  assert.deepEqual(state().draftRepresentativeIds, ["a"]);
+  await state().saveRepresentatives();
+  assert.deepEqual(state().annualData.formerRepresentatives, []);
+  assert.deepEqual(fixture.data[2025].representativePersonIds, ["a"]);
+  assert.equal(state().representativeClasses.get("a"), "representative-purple");
 });
 
 test("three-person limit allows deselection and replacement, and removing a person reassigns colors", async () => {

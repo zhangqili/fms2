@@ -8,6 +8,7 @@ import {
   type AnnualRankTrendData
 } from "@/repositories/annualLeaderboardsRepository";
 import { downloadWorkbook, exportAnnualRankTrendsWorkbook } from "@/repositories/excelExportRepository";
+import { annualDateRange, annualYearLabel, currentAnnualYear, ganzhiYear } from "@/utils/annualCalendar";
 import {
   PRIMARY_ANNUAL_REPRESENTATIVE_COLOR,
   annualLeaderboardPath,
@@ -22,7 +23,7 @@ const exporting = ref(false);
 const exportError = ref("");
 const startYear = ref(0);
 const endYear = ref(0);
-const currentYear = ref(new Date().getFullYear());
+const currentYear = ref(currentAnnualYear());
 let yearTimer = 0;
 const visibleData = computed<AnnualRankTrendData>(() => ({
   years: data.value?.years.filter((year) => year >= startYear.value && year <= endYear.value) ?? [],
@@ -49,6 +50,7 @@ async function exportTrends(): Promise<void> {
   exportError.value = "";
   try {
     const snapshot = visibleData.value;
+    refreshYear();
     const workbook = await exportAnnualRankTrendsWorkbook(snapshot, currentYear.value);
     await downloadWorkbook(workbook, `fms2-annual-rank-trends-${snapshot.years[0]}-${snapshot.years.at(-1)}.xlsx`);
   } catch (error) {
@@ -58,12 +60,16 @@ async function exportTrends(): Promise<void> {
   }
 }
 
+function refreshYear(): void {
+  currentYear.value = currentAnnualYear();
+}
+
 async function loadData(): Promise<void> {
   const version = ++loadVersion;
   loading.value = true;
   loadError.value = "";
   exportError.value = "";
-  currentYear.value = new Date().getFullYear();
+  refreshYear();
   try {
     const nextData = await getAnnualRankTrends();
     if (version === loadVersion) {
@@ -85,11 +91,13 @@ async function loadData(): Promise<void> {
 
 onMounted(() => {
   void loadData();
-  yearTimer = window.setInterval(() => { currentYear.value = new Date().getFullYear(); }, 60_000);
+  yearTimer = window.setInterval(refreshYear, 60_000);
+  document.addEventListener("visibilitychange", refreshYear);
 });
 onUnmounted(() => {
   loadVersion += 1;
   window.clearInterval(yearTimer);
+  document.removeEventListener("visibilitychange", refreshYear);
 });
 </script>
 
@@ -118,28 +126,30 @@ onUnmounted(() => {
         <div class="trends-range" aria-label="显示年份范围">
           <label>从
             <select v-model.number="startYear" class="field" aria-label="开始年份">
-              <option v-for="year in data.years" :key="year" :value="year" :disabled="year > endYear">{{ year }} 年</option>
+              <option v-for="year in data.years" :key="year" :value="year" :disabled="year > endYear">{{ annualYearLabel(year) }}</option>
             </select>
           </label>
           <label>到
             <select v-model.number="endYear" class="field" aria-label="结束年份">
-              <option v-for="year in data.years" :key="year" :value="year" :disabled="year < startYear">{{ year }} 年</option>
+              <option v-for="year in data.years" :key="year" :value="year" :disabled="year < startYear">{{ annualYearLabel(year) }}</option>
             </select>
           </label>
           <button class="button" type="button" @click="showRecentYears">最近 10 年</button>
           <button class="button" type="button" @click="showAllYears">全部年份</button>
         </div>
         <div class="section-title trends-summary">
-          <span class="list-meta">共 {{ data.rows.length }} 人 · {{ data.years.length }} 年，当前显示 {{ startYear }}–{{ endYear }} 年</span>
+          <span class="list-meta">
+            共 {{ data.rows.length }} 人 · {{ data.years.length }} 年，当前显示
+            {{ ganzhiYear(startYear) }}<template v-if="startYear !== endYear">至{{ ganzhiYear(endYear) }}</template>
+          </span>
           <span class="trends-legend">
             <span class="representative-swatch" :style="{ backgroundColor: PRIMARY_ANNUAL_REPRESENTATIVE_COLOR.backgroundColor }" aria-hidden="true"></span>
             年度人物
           </span>
         </div>
         <p id="trends-help" class="list-meta trends-help">
-          年份从早到晚排列；空白表示尚未上榜，OUT 表示曾上榜但该年无有效成绩。红色单元格表示该年代表人物，可点击年份查看和设置。
-          导出 Excel 使用当前显示的年份范围。
-          * 表示当前年度未截止，名次未定，自然年结束后自动取消。
+          每年立春当天开新榜，* 表示本年名次未定。空白表示尚未上榜，OUT 表示该年未上榜。红色表示第一位年度人物。
+          点击干支年份查看年榜，导出 Excel 使用当前显示范围。
         </p>
         <p v-if="exportError" class="trends-error" role="alert">{{ exportError }}</p>
         <div class="trends-scroll" role="region" aria-label="历年年榜名次" tabindex="0" aria-describedby="trends-help">
@@ -152,7 +162,9 @@ onUnmounted(() => {
               </tr>
               <tr>
                 <th v-for="year in visibleData.years" :key="year" scope="col">
-                  <RouterLink :to="annualLeaderboardPath(year)" :aria-label="`查看 ${year} 年榜`">{{ year }}</RouterLink>
+                  <RouterLink :to="annualLeaderboardPath(year)" :title="annualDateRange(year)" :aria-label="`查看${ganzhiYear(year)}榜（${year}）`">
+                    {{ ganzhiYear(year) }}<small>{{ year }}</small>
+                  </RouterLink>
                 </th>
               </tr>
             </thead>
@@ -167,8 +179,8 @@ onUnmounted(() => {
                   :key="cell.year"
                   :class="{ 'representative-cell': isPrimaryAnnualRepresentative(cell), 'out-cell': cell.rank === 'OUT' }"
                   :style="isPrimaryAnnualRepresentative(cell) ? PRIMARY_ANNUAL_REPRESENTATIVE_COLOR : undefined"
-                  :aria-label="`${person.personName}，${cell.year} 年，${cell.rank ?? '尚未上榜'}${cell.year === currentYear && cell.rank !== null ? '，名次未定' : ''}${isPrimaryAnnualRepresentative(cell) ? '，年度人物' : ''}`"
-                  :title="isPrimaryAnnualRepresentative(cell) ? `${cell.year} 年度人物` : undefined"
+                  :aria-label="`${person.personName}，${annualYearLabel(cell.year)}，${cell.rank ?? '尚未上榜'}${cell.year === currentYear && cell.rank !== null ? '，名次未定' : ''}${isPrimaryAnnualRepresentative(cell) ? '，年度人物' : ''}`"
+                  :title="isPrimaryAnnualRepresentative(cell) ? `${ganzhiYear(cell.year)}代表人物` : undefined"
                 >{{ annualRankDisplay(cell.rank, cell.year, currentYear) }}</td>
               </tr>
             </tbody>
@@ -210,7 +222,22 @@ onUnmounted(() => {
 }
 
 .trends-range .field {
-  width: 110px;
+  width: 148px;
+}
+
+@media (max-width: 540px) {
+  .trends-range {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(142px, 1fr));
+    gap: 8px;
+  }
+
+  .trends-range .field {
+    flex: 1;
+    width: 100%;
+    padding-inline: 4px;
+    font-size: 0.8125rem;
+  }
 }
 
 .trends-legend {
@@ -271,6 +298,13 @@ onUnmounted(() => {
 
 .trends-table thead tr:nth-child(2) th {
   top: 40px;
+  padding-block: 5px;
+}
+
+.trends-table thead small {
+  display: block;
+  color: #526565;
+  font-weight: 400;
 }
 
 .trends-table .overall-column {

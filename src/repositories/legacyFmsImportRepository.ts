@@ -9,6 +9,7 @@ import type {
   Tag
 } from "@/types/models";
 import { MAX_ANNUAL_REPRESENTATIVES } from "@/utils/annualLeaderboards";
+import { annualYearLabel, matchesSavedRepresentativeYear } from "@/utils/annualCalendar";
 import { digitalDateToIsoDate, nowIso } from "@/utils/dates";
 import { makeId } from "@/utils/ids";
 import type { WorkBook, WorkSheet } from "xlsx";
@@ -418,16 +419,15 @@ function parseLegacyAnnualRepresentatives(
     years.add(year);
     const personNames = values.slice(1).filter(Boolean);
     if (personNames.length > MAX_ANNUAL_REPRESENTATIVES || new Set(personNames).size !== personNames.length) {
-      errors.push(`${year} 年的年度人物最多选择 ${MAX_ANNUAL_REPRESENTATIVES} 人，且姓名不能重复。`);
+      errors.push(`${annualYearLabel(year)}的年度人物最多选择 ${MAX_ANNUAL_REPRESENTATIVES} 人，且姓名不能重复。`);
       continue;
     }
     const eligibleNames = new Set(leaderboards
-      .filter((board) => board.boardDate?.startsWith(`${String(year).padStart(4, "0")}-`) &&
-        Number.isFinite(new Date(board.boardDate).getTime()))
+      .filter((board) => matchesSavedRepresentativeYear(board.boardDate, year))
       .flatMap((board) => board.entries.map((entry) => entry.name)));
     const missingNames = personNames.filter((name) => !eligibleNames.has(name));
     if (missingNames.length) {
-      errors.push(`${year} 年的年度人物未在当年有效上榜：${missingNames.join("、")}。`);
+      errors.push(`${annualYearLabel(year)}的年度人物未在当年有效上榜：${missingNames.join("、")}。`);
       continue;
     }
     result.push({ year, personNames });

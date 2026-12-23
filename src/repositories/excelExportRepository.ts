@@ -1,5 +1,5 @@
 import { db } from "@/db";
-import { calculateAnnualLeaderboard, type AnnualRankTrendData } from "@/repositories/annualLeaderboardsRepository";
+import { savedRepresentativeIds, type AnnualRankTrendData } from "@/repositories/annualLeaderboardsRepository";
 import type { WeeklyPeakRankingRow } from "@/repositories/weeklyPeakRankingsRepository";
 import {
   calculatePersonOverallMetrics,
@@ -7,7 +7,8 @@ import {
   type PersonOverallMetric
 } from "@/repositories/leaderboardsRepository";
 import type { Leaderboard, LeaderboardEntry, Person, PersonTag, Tag } from "@/types/models";
-import { PRIMARY_ANNUAL_REPRESENTATIVE_COLOR, annualRankDisplay, isPrimaryAnnualRepresentative, normalizeAnnualRepresentativeIds } from "@/utils/annualLeaderboards";
+import { annualDateRange, annualYearLabel, currentAnnualYear } from "@/utils/annualCalendar";
+import { PRIMARY_ANNUAL_REPRESENTATIVE_COLOR, annualRankDisplay, isPrimaryAnnualRepresentative } from "@/utils/annualLeaderboards";
 import { displayDate } from "@/utils/dates";
 import type { WorkBook } from "xlsx";
 
@@ -64,24 +65,24 @@ export async function exportWeeklyPeakRankingsWorkbook(rows: WeeklyPeakRankingRo
 
 export async function exportAnnualRankTrendsWorkbook(
   data: AnnualRankTrendData,
-  currentYear = new Date().getFullYear()
+  currentYear = currentAnnualYear()
 ): Promise<WorkBook> {
   const { utils } = await import("xlsx");
   const rows: CellValue[][] = [
-    ["总榜排名", "姓名", ...data.years],
+    ["总榜排名", "姓名", ...data.years.map(annualYearLabel)],
     ...data.rows.map((person) => [
       person.overallRank, person.personName,
       ...person.cells.map((cell) => annualRankDisplay(cell.rank, cell.year, currentYear))
     ])
   ];
   const sheet = utils.aoa_to_sheet(rows);
-  sheet["!cols"] = [{ wch: 12 }, { wch: 20 }, ...data.years.map(() => ({ wch: 10 }))];
-  const currentYearColumn = data.years.indexOf(currentYear);
-  if (currentYearColumn >= 0) {
-    sheet[utils.encode_cell({ r: 0, c: currentYearColumn + 2 })].c = [
-      { a: "FMS2", t: "星号表示当前年度未截止，名次未定；自然年结束后自动取消。" }
+  sheet["!cols"] = [{ wch: 12 }, { wch: 20 }, ...data.years.map(() => ({ wch: 17 }))];
+  data.years.forEach((year, index) => {
+    const note = year === currentYear ? "\n* 表示年榜未截止，次年立春当天自动取消。" : "";
+    sheet[utils.encode_cell({ r: 0, c: index + 2 })].c = [
+      { a: "FMS2", t: annualDateRange(year) + note }
     ];
-  }
+  });
   sheet["!autofilter"] = { ref: utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length - 1, c: data.years.length + 1 } }) };
   const workbook = utils.book_new() as FmsWorkbook;
   utils.book_append_sheet(workbook, sheet, "年榜走势");
@@ -221,12 +222,10 @@ export async function exportLegacyWorkbook(): Promise<WorkBook> {
   utils.book_append_sheet(workbook, tagSheet, "标签");
   const annualRows: CellValue[][] = [["年份", "代表人物1", "代表人物2", "代表人物3"]];
   for (const setting of annualSettings.sort((left, right) => left.year - right.year)) {
-    const names = new Map(calculateAnnualLeaderboard(setting.year, people, leaderboards, entries)
-      .map((row) => [row.personId, row.personName]));
-    const ids = normalizeAnnualRepresentativeIds(setting.representativePersonIds, new Set(names.keys()));
-    const personNames = ids.map((id) => names.get(id)!);
+    const ids = savedRepresentativeIds(setting, people, leaderboards, entries);
+    const personNames = ids.map((id) => peopleById.get(id)!.name);
     if (personNames.some((name) => people.filter((person) => person.name === name).length > 1)) {
-      throw new Error(`${setting.year} 年的年度人物存在同名人员，请将姓名区分后再导出旧 FMS 备份。`);
+      throw new Error(`${annualYearLabel(setting.year)}的年度人物存在同名人员，请将姓名区分后再导出旧 FMS 备份。`);
     }
     annualRows.push([setting.year, ...personNames]);
   }

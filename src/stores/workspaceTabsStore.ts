@@ -2,6 +2,7 @@ import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
 import { annualLeaderboardPath } from "@/utils/annualLeaderboards";
+import { ganzhiYear } from "@/utils/annualCalendar";
 
 export type WorkspaceTabKind = "person" | "leaderboard" | "annual-leaderboard";
 
@@ -46,7 +47,7 @@ export const useWorkspaceTabsStore = defineStore("workspace-tabs", () => {
     return openTab({
       kind: "annual-leaderboard",
       entityId: String(year),
-      title: `${year} 年榜`,
+      title: `${ganzhiYear(year)}榜 · ${year}`,
       routePath: annualLeaderboardPath(year)
     });
   }

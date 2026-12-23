@@ -8,10 +8,10 @@ import {
   getAnnualLeaderboard,
   listAnnualYears,
   saveAnnualRepresentatives,
-  type AnnualLeaderboardData,
-  type AnnualLeaderboardRow
+  type AnnualLeaderboardData
 } from "@/repositories/annualLeaderboardsRepository";
 import { useWorkspaceTabsStore } from "@/stores/workspaceTabsStore";
+import { annualDateRange, annualYearLabel, ganzhiYear } from "@/utils/annualCalendar";
 import {
   annualLeaderboardPath,
   MAX_ANNUAL_REPRESENTATIVES,
@@ -50,8 +50,9 @@ const representativeCandidates = computed(() => {
   );
 });
 
-function orderedRepresentativeRows(personIds: string[]): AnnualLeaderboardRow[] {
-  const rowsById = new Map((annualData.value?.rows ?? []).map((row) => [row.personId, row]));
+function orderedRepresentativeRows(personIds: string[]) {
+  const people = [...(annualData.value?.rows ?? []), ...(annualData.value?.formerRepresentatives ?? [])];
+  const rowsById = new Map(people.map((row) => [row.personId, row]));
   return personIds.flatMap((personId) => {
     const row = rowsById.get(personId);
     return row ? [row] : [];
@@ -89,7 +90,7 @@ async function loadData(refreshYears = false): Promise<void> {
     if (year === null || !years.value.includes(year)) {
       loadError.value = year === null
         ? "年份无效，请从年份列表中选择。"
-        : `${year} 年暂无榜单，请从年份列表中选择其他年份。`;
+        : `${annualYearLabel(year)}暂无榜单，请从年份列表中选择其他年份。`;
       workspaceTabs.clearActiveTab();
       return;
     }
@@ -185,8 +186,9 @@ async function saveRepresentatives(): Promise<void> {
     const settings = await saveAnnualRepresentatives(data.year, personIds);
     if (currentVersion === loadVersion) {
       data.representativePersonIds = settings.representativePersonIds;
+      data.formerRepresentatives = [];
       cancelEditing();
-      statusMessage.value = `${data.year} 年代表人物已保存到本机，导出旧 FMS 备份时会一并记录。`;
+      statusMessage.value = `${ganzhiYear(data.year)}代表人物已保存到本机，导出旧 FMS 备份时会一并记录。`;
     }
   } catch (error) {
     if (currentVersion === loadVersion) {
@@ -211,7 +213,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="page annual-page">
-    <PageHeader title="年榜" description="按年查看榜单成绩，记录这一年的代表人物。">
+    <PageHeader title="年榜" description="每年立春当天开新榜。己亥年榜从 2019 年 1 月 1 日开始。">
       <div class="header-actions">
         <RouterLink class="button" to="/settings#legacy-fms-backup">旧 FMS 备份</RouterLink>
         <RouterLink class="button" to="/annual-leaderboards/trends">年榜走势</RouterLink>
@@ -231,10 +233,11 @@ onBeforeUnmount(() => {
                 :class="{ selected: selectedYear === year }"
                 type="button"
                 :aria-current="selectedYear === year ? 'page' : undefined"
+                :title="annualDateRange(year)"
                 :disabled="saving"
                 @click="selectYear(year)"
               >
-                {{ year }} 年
+                {{ ganzhiYear(year) }} <small>{{ year }}</small>
               </button>
             </li>
           </ul>
@@ -253,11 +256,12 @@ onBeforeUnmount(() => {
       </section>
       <section v-else class="panel annual-ranking-panel" aria-labelledby="annual-ranking-title">
         <div class="section-title annual-section-title">
-          <h2 id="annual-ranking-title">{{ annualData.year }} 年榜</h2>
+          <h2 id="annual-ranking-title">{{ ganzhiYear(annualData.year) }}榜</h2>
           <span class="list-meta">共 {{ annualData.rows.length }} 人</span>
         </div>
+        <p class="annual-period">{{ annualDateRange(annualData.year) }}</p>
         <p class="list-meta annual-explanation">
-          年榜名次按当年数据沿用总榜算法；周平均点数仅按本人有效上榜期数计算，峰值点数为当年最高单期点数，周 peak 为当年最佳单周名次。
+          年榜沿用总榜算法。周平均点数仅按有效上榜期数计算，峰值点数取年内最高单期点数，周 peak 取年内最佳单周名次。
         </p>
         <p v-if="!annualData.rows.length" class="empty">该年暂无有效上榜记录。</p>
         <div v-else class="annual-table-scroll" role="region" aria-label="年榜表格" tabindex="0">
@@ -301,12 +305,12 @@ onBeforeUnmount(() => {
         aria-labelledby="annual-representatives-title"
       >
         <div class="section-title annual-section-title">
-          <h2 id="annual-representatives-title">{{ annualData.year }} 年代表人物</h2>
+          <h2 id="annual-representatives-title">{{ ganzhiYear(annualData.year) }}代表人物</h2>
           <button
             v-if="!editingRepresentatives"
             class="button"
             type="button"
-            :disabled="annualData.rows.length === 0"
+            :disabled="annualData.rows.length === 0 && !representatives.length"
             :aria-expanded="editingRepresentatives"
             aria-controls="annual-representatives-editor"
             @click="startEditing"
@@ -315,6 +319,10 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
+        <p v-if="annualData.formerRepresentatives.length" class="list-meta" role="status">
+          {{ annualData.formerRepresentatives.map(person => person.personName).join("、") }} 仅在旧制自然年上榜。
+          已保留原顺序和备份，请在重新保存前移除或替换。
+        </p>
         <ol v-if="representatives.length" class="annual-representatives">
           <li
             v-for="(person, index) in representatives"
@@ -470,13 +478,28 @@ onBeforeUnmount(() => {
 .annual-year-button {
   width: 100%;
   min-height: 40px;
-  padding: 8px 12px;
+  padding: 8px 5px;
+  font-size: 0.875rem;
+  white-space: nowrap;
   border: 1px solid transparent;
   border-radius: 8px;
   color: #3c4b50;
   background: transparent;
   text-align: center;
   cursor: pointer;
+}
+
+.annual-year-button small {
+  font-variant-numeric: tabular-nums;
+  color: #657276;
+  font-weight: 400;
+}
+
+.annual-period {
+  margin: 0 0 8px;
+  color: var(--theme-color);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .annual-year-button:hover:not(:disabled),

@@ -62,7 +62,7 @@ Dexie / IndexedDB
 
 - `/people/:id` 打开人员标签。
 - `/leaderboards/:id` 打开榜单标签。
-- `/annual-leaderboards/:year` 打开该年份的年榜标签，标题为“2025 年榜”等。
+- `/annual-leaderboards/:year` 以起始公历年打开对应的干支年榜，标签标题如“乙巳年榜 · 2025”。
 
 `src/App.vue` 监听路由变化，自动根据当前路由同步标签页标题和激活状态。人员标签显示姓名，榜单标签显示日期，不显示榜单标题。
 

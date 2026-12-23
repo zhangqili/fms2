@@ -1,6 +1,7 @@
 import { db } from "@/db";
 import {
   calculatePersonOverallMetrics,
+  isEffectiveScoredEntry,
   leaderboardDisplayDateSource
 } from "@/repositories/leaderboardsRepository";
 import type {
@@ -10,6 +11,7 @@ import type {
   Person
 } from "@/types/models";
 import { nowIso } from "@/utils/dates";
+import { annualYearForDate, matchesSavedRepresentativeYear } from "@/utils/annualCalendar";
 import {
   normalizeAnnualRepresentativeIds,
   validateAnnualRepresentativeIds
@@ -28,6 +30,7 @@ export interface AnnualLeaderboardData {
   year: number;
   rows: AnnualLeaderboardRow[];
   representativePersonIds: string[];
+  formerRepresentatives: Pick<AnnualLeaderboardRow, "personId" | "personName">[];
 }
 
 export interface AnnualRankTrendCell {
@@ -47,6 +50,27 @@ export interface AnnualRankTrendRow {
 export interface AnnualRankTrendData {
   years: number[];
   rows: AnnualRankTrendRow[];
+}
+
+export function savedRepresentativeIds(
+  settings: AnnualLeaderboardSettings,
+  people: Person[],
+  leaderboards: Leaderboard[],
+  entries: LeaderboardEntry[]
+): string[] {
+  const boardIds = new Set(leaderboards
+    .filter((board) => matchesSavedRepresentativeYear(leaderboardDisplayDateSource(board), settings.year))
+    .map((board) => board.id));
+  const candidates = new Set(settings.representativePersonIds);
+  const eligible = new Set<string>();
+  for (const entry of entries) {
+    if (candidates.has(entry.personId) && boardIds.has(entry.leaderboardId) && isEffectiveScoredEntry(entry)) {
+      eligible.add(entry.personId);
+    }
+  }
+  return normalizeAnnualRepresentativeIds(
+    settings.representativePersonIds, new Set(people.filter((person) => eligible.has(person.id)).map((person) => person.id))
+  );
 }
 
 export async function listAnnualYears(): Promise<number[]> {
@@ -86,9 +110,8 @@ export function calculateAnnualRankTrends(
   const annualData = years.map((year) => {
     const rows = calculateAnnualLeaderboard(year, people, leaderboards, entries);
     const ranks = new Map(rows.map((row) => [row.personId, row.annualRank]));
-    const representativeIds = normalizeAnnualRepresentativeIds(
-      settingsByYear.get(year)?.representativePersonIds ?? [], new Set(ranks.keys())
-    );
+    const settings = settingsByYear.get(year);
+    const representativeIds = settings ? savedRepresentativeIds(settings, people, leaderboards, entries) : [];
     return { year, ranks, representativeOrders: new Map(representativeIds.map((id, index) => [id, index + 1])) };
   });
   const overallRanks = new Map(calculatePersonOverallMetrics(people, entries)
@@ -98,11 +121,12 @@ export function calculateAnnualRankTrends(
     const cells = annualData.map(({ year, ranks, representativeOrders }): AnnualRankTrendCell => {
       const rank = ranks.get(person.id);
       hasAppeared ||= rank !== undefined;
+      const order = rank === undefined ? undefined : representativeOrders.get(person.id);
       return {
         year,
         rank: rank ?? (hasAppeared ? "OUT" : null),
-        isRepresentative: representativeOrders.has(person.id),
-        representativeOrder: representativeOrders.get(person.id) ?? null
+        isRepresentative: order !== undefined,
+        representativeOrder: order ?? null
       };
     });
     return {
@@ -132,13 +156,15 @@ export async function getAnnualLeaderboard(year: number): Promise<AnnualLeaderbo
       ]);
       const rows = calculateAnnualLeaderboard(year, people, leaderboards, entries);
       const eligiblePersonIds = new Set(rows.map((row) => row.personId));
+      const representativePersonIds = settings ? savedRepresentativeIds(settings, people, leaderboards, entries) : [];
 
       return {
         year,
         rows,
-        representativePersonIds: normalizeAnnualRepresentativeIds(
-          settings?.representativePersonIds ?? [], eligiblePersonIds
-        )
+        representativePersonIds,
+        formerRepresentatives: people
+          .filter((person) => representativePersonIds.includes(person.id) && !eligiblePersonIds.has(person.id))
+          .map((person) => ({ personId: person.id, personName: person.name }))
       };
     }
   );
@@ -209,17 +235,7 @@ export function calculateAnnualLeaderboard(
 }
 
 function leaderboardYear(leaderboard: Leaderboard): number | null {
-  const source = leaderboardDisplayDateSource(leaderboard);
-  if (!source) {
-    return null;
-  }
-  const date = new Date(source);
-  if (!Number.isFinite(date.getTime())) {
-    return null;
-  }
-  // Date-only board dates belong to their written year; timestamps follow the display timezone.
-  const year = /^\d{4}-\d{2}-\d{2}$/.test(source) ? Number(source.slice(0, 4)) : date.getFullYear();
-  return year >= 1 && year <= 9999 ? year : null;
+  return annualYearForDate(leaderboardDisplayDateSource(leaderboard));
 }
 
 function assertValidYear(year: number): void {
